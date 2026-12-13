@@ -36,6 +36,10 @@ public partial class ScanView : UserControl
     private bool _busy, _paused;
     private ulong _lastHash;
     private List<Detection> _detections = new();
+    // Problems that weren't found in the latest scan stay shown for a couple of scans (stops blinking).
+    private readonly Dictionary<string, int> _missed = new();
+    private Point _lastOrigin;
+    private (int X, int Y, int W, int H, byte[] Pixels)? _clean; // the last capture, with our drawings removed
     private string? _selectedKey, _shownKey;
     private double _dpiX = 1, _dpiY = 1;
 
@@ -101,32 +105,31 @@ public partial class ScanView : UserControl
             int w = Math.Min((int)(ScanArea.ActualWidth * _dpiX), max);
             int h = Math.Min((int)(ScanArea.ActualHeight * _dpiY), max);
 
-            // If Windows can't leave this window out of screen captures, hide the red overlay (and the
-            // status bar) for a moment so they aren't read back in or frozen into a paused picture.
-            bool hide = !MainWindow.CaptureExcluded;
-            if (hide)
+            // If Windows can't leave this window out of screen captures, our own red boxes, answers, frame and
+            // status bar are in the picture. Rather than hiding them (which flickers), draw where they are and
+            // paint those spots over with the page around them.
+            int x = (int)origin.X, y = (int)origin.Y;
+            var previous = _clean is { } cl && cl.X == x && cl.Y == y && cl.W == w && cl.H == h ? cl.Pixels : null;
+            if (!MainWindow.CaptureExcluded && previous == null && Overlay.Children.Count > 0)
             {
-                Overlay.Visibility = Visibility.Hidden;
-                StatusPill.Visibility = Visibility.Hidden;
-                ScanFrame.Visibility = Visibility.Hidden;
-                await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
-                await Task.Delay(40);
+                // The window moved (or was resized): the answers drawn are in the wrong place now anyway.
+                // Take them away and look again once they're gone, for a clean picture.
+                Overlay.Children.Clear();
+                _detections = new();
+                _missed.Clear();
+                _lastHash = 0;
+                return;
             }
-            byte[] pixels;
-            try
+            byte[]? mask = MainWindow.CaptureExcluded ? null : OwnPixels(w, h);
+            int guessed = 0;
+            var pixels = await Task.Run(() =>
             {
-                int x = (int)origin.X, y = (int)origin.Y;
-                pixels = await Task.Run(() => ScreenCapture.Capture(x, y, w, h));
-            }
-            finally
-            {
-                if (hide)
-                {
-                    Overlay.Visibility = Visibility.Visible;
-                    StatusPill.Visibility = Visibility.Visible;
-                    ScanFrame.Visibility = Visibility.Visible;
-                }
-            }
+                var p = ScreenCapture.Capture(x, y, w, h);
+                if (mask != null) guessed = ScreenCapture.FillMasked(p, w, h, mask, previous);
+                return p;
+            });
+            // Only an exact picture of the page is kept to fill in from later.
+            if (guessed == 0) _clean = (x, y, w, h, pixels);
 
             ulong hash = Hash(pixels, w, h);
             if (hash == _lastHash) return; // nothing changed on screen
@@ -136,7 +139,7 @@ public partial class ScanView : UserControl
             var read = await ScreenReader.ReadAsync(_engine, _math, pixels, w, h, log: !string.IsNullOrEmpty(debugLog),
                                                    cutAtEdges: true);
             if (_paused || _image != null) return;
-            _detections = read.Detections;
+            _detections = Steady(read.Detections, origin);
             (_lastPixels, _lastW, _lastH) = (pixels, w, h);
             if (!string.IsNullOrEmpty(debugLog))
             {
@@ -158,6 +161,61 @@ public partial class ScanView : UserControl
             _busy = false;
             if (_imageReadPending) { _imageReadPending = false; _ = ReadImage(); }
         }
+    }
+
+    /// <summary>Keeps problems that went missing for one or two scans while the window hasn't moved
+    /// (a reading that fails now and then shouldn't make its answer blink).</summary>
+    private List<Detection> Steady(List<Detection> found, Point origin)
+    {
+        bool moved = Math.Abs(origin.X - _lastOrigin.X) > 1 || Math.Abs(origin.Y - _lastOrigin.Y) > 1;
+        _lastOrigin = origin;
+        var result = new List<Detection>(found);
+        var keys = new HashSet<string>(found.Select(d => d.Key));
+        foreach (var k in keys) _missed.Remove(k);
+        if (moved) { _missed.Clear(); return result; }
+        foreach (var old in _detections)
+        {
+            if (keys.Contains(old.Key)) continue;
+            if (found.Any(d => d.Box.IntersectsWith(old.Box))) continue; // something else is read there now
+            int n = _missed.TryGetValue(old.Key, out var m) ? m + 1 : 1;
+            if (n > 2) { _missed.Remove(old.Key); continue; }
+            _missed[old.Key] = n;
+            result.Add(old);
+            keys.Add(old.Key);
+        }
+        return result;
+    }
+
+    /// <summary>Where this view draws over the scan area, as a mask of device pixels:
+    /// 1 = red boxes and answers, 2 = the frame and status bar (always there).</summary>
+    private byte[]? OwnPixels(int w, int h)
+    {
+        try
+        {
+            byte[] Draw(Visual v)
+            {
+                // A visual brush shows the visual where it sits in its parent: start the view at that offset.
+                var off = VisualTreeHelper.GetOffset(v);
+                var dv = new DrawingVisual();
+                using (var dc = dv.RenderOpen())
+                    dc.DrawRectangle(new VisualBrush(v) { Stretch = Stretch.None, AlignmentX = AlignmentX.Left, AlignmentY = AlignmentY.Top,
+                                                          ViewboxUnits = BrushMappingMode.Absolute, Viewbox = new Rect(off.X, off.Y, ScanArea.ActualWidth, ScanArea.ActualHeight) },
+                                     null, new Rect(0, 0, ScanArea.ActualWidth, ScanArea.ActualHeight));
+                var rtb = new System.Windows.Media.Imaging.RenderTargetBitmap(w, h, 96 * _dpiX, 96 * _dpiY, PixelFormats.Pbgra32);
+                rtb.Render(dv);
+                var px = new byte[w * h * 4];
+                rtb.CopyPixels(px, w * 4, 0);
+                return px;
+            }
+            var all = Draw(ScanArea);
+            var answers = Overlay.Children.Count > 0 ? Draw(Overlay) : null;
+            var mask = new byte[w * h];
+            for (int i = 0; i < mask.Length; i++)
+                if (answers != null && answers[i * 4 + 3] > 20) mask[i] = 1;
+                else if (all[i * 4 + 3] > 20) mask[i] = 2;
+            return mask;
+        }
+        catch { return null; }
     }
 
     /// <summary>KALKOLATORS_SCAN_DEBUG=path: log what was read, and save the stacked line image.</summary>
@@ -199,27 +257,40 @@ public partial class ScanView : UserControl
         if (_selectedKey == null || _detections.All(d => d.Key != _selectedKey))
             _selectedKey = _detections[0].Key;
 
+        var framed = new HashSet<(int, int, int, int)>();
         foreach (var d in _detections)
         {
             var r = ToView(d.Box);
             r.Inflate(10, 8);
             bool selected = d.Key == _selectedKey;
-
-            var box = new Border
+            // Problems sharing one question (a row with several answer boxes) get one frame.
+            var group = _detections.Where(o => o.Box == d.Box).ToList();
+            bool firstOfGroup = framed.Add(((int)d.Box.X, (int)d.Box.Y, (int)d.Box.Width, (int)d.Box.Height));
+            if (group.Count > 1) selected = group.Any(o => o.Key == _selectedKey);
+            if (firstOfGroup)
             {
-                Width = r.Width, Height = r.Height, BorderBrush = Red, CornerRadius = new CornerRadius(3),
-                BorderThickness = new Thickness(selected ? 4 : 2.5), Opacity = selected ? 1 : 0.75,
-                Background = HitFill, Cursor = Cursors.Hand,
-                ToolTip = "Click to see how it's solved · right-click to copy"
-            };
-            string key = d.Key;
-            var det = d;
-            Copy.Attach(box, () => AnswerText(det), click: false, copyLabel: "Copy answer");
-            Copy.AddMenuItem(box, "Copy problem", () => Copy.MathText(det.Solution.Problem));
-            box.MouseLeftButtonDown += (_, e) => { _selectedKey = key; Render(); e.Handled = true; };
-            Canvas.SetLeft(box, r.X);
-            Canvas.SetTop(box, r.Y);
-            Overlay.Children.Add(box);
+                var box = new Border
+                {
+                    Width = r.Width, Height = r.Height, BorderBrush = Red, CornerRadius = new CornerRadius(3),
+                    BorderThickness = new Thickness(selected ? 4 : 2.5), Opacity = selected ? 1 : 0.75,
+                    Background = HitFill, Cursor = Cursors.Hand,
+                    ToolTip = "Click to see how it's solved · right-click to copy"
+                };
+                string key = d.Key;
+                var det = d;
+                Copy.Attach(box, () => AnswerText(det), click: false, copyLabel: "Copy answer");
+                Copy.AddMenuItem(box, "Copy problem", () => Copy.MathText(det.Solution.Problem));
+                box.MouseLeftButtonDown += (_, e) =>
+                {
+                    // Clicking a shared frame steps through its answers.
+                    int at = group.FindIndex(o => o.Key == _selectedKey);
+                    _selectedKey = group.Count > 1 && at >= 0 ? group[(at + 1) % group.Count].Key : key;
+                    Render(); e.Handled = true;
+                };
+                Canvas.SetLeft(box, r.X);
+                Canvas.SetTop(box, r.Y);
+                Overlay.Children.Add(box);
+            }
 
             // The answer, in red, to the right of the box (or below it if there's no room). A column
             // problem gets just the number, under its answer line, where it would be written.
@@ -246,9 +317,19 @@ public partial class ScanView : UserControl
             if (slot is Rect s2) { ax = s2.X + (s2.Width - sz.Width) / 2; ay = s2.Y + (s2.Height - sz.Height) / 2; }
             else if (d.Stacked) { ax = r.Right - 10 - sz.Width; ay = r.Bottom + 2; }
             else if (ax + sz.Width > ScanArea.ActualWidth) { ax = r.X; ay = r.Bottom + 4; }
-            Canvas.SetLeft(answer, ax);
-            Canvas.SetTop(answer, ay);
-            Overlay.Children.Add(answer);
+            FrameworkElement shownAnswer = answer;
+            if (group.Count > 1)
+            {
+                // One frame, several answers: click an answer to see how that one is worked out.
+                string answerKey = d.Key;
+                var hit = new Border { Child = answer, Background = HitFill, Cursor = Cursors.Hand, ToolTip = "Click to see how this one is solved" };
+                hit.MouseLeftButtonDown += (_, e) => { _selectedKey = answerKey; Render(); e.Handled = true; };
+                answer.IsHitTestVisible = true;
+                shownAnswer = hit;
+            }
+            Canvas.SetLeft(shownAnswer, ax);
+            Canvas.SetTop(shownAnswer, ay);
+            Overlay.Children.Add(shownAnswer);
         }
 
         int n = _detections.Count;

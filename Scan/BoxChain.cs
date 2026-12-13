@@ -79,13 +79,12 @@ public static class BoxChain
                 dets.Add(new Detection(boxes.Count == 1 ? text : $"{text} #{k}", box, sol, value, AnswerAt: box));
             }
             if (dets.Count == 0) continue;
-            // One box: frame the whole problem, as for any other.
-            if (boxes.Count == 1)
-            {
-                var all = r[0].Box;
-                foreach (var t in r) all.Union(t.Box);
-                dets[0] = dets[0] with { Box = all };
-            }
+            // The red frame goes around the question only (not the answer boxes); every box's answer shares it.
+            var q = r.Where(t => t.Text != Slot).ToList();
+            if (q.Count == 0) continue;
+            var question = q[0].Box;
+            foreach (var t in q) question.Union(t.Box);
+            for (int i = 0; i < dets.Count; i++) dets[i] = dets[i] with { Box = question };
             found.AddRange(dets);
         }
         return found;

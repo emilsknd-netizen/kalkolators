@@ -1,3 +1,4 @@
+using System.Text.RegularExpressions;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Windows;
 using Windows.Graphics.Imaging;
@@ -93,6 +94,7 @@ public static class ScreenReader
         {
             notes.Add("answer boxes: " + string.Join("  ", layout.AnswerBoxes.Select(b => $"[{b.X},{b.Y} {b.Width}x{b.Height}]")));
             notes.Add("divide signs: " + string.Join("  ", layout.DivideSigns.Select(b => $"[{b.X},{b.Y} {b.Width}x{b.Height}]")));
+            notes.Add("signs: " + string.Join("  ", layout.Operators.Select(o => $"{o.Op}[{o.Box.X},{o.Box.Y} {o.Box.Width}x{o.Box.Height}]")));
         }
 
         // Rows with empty answer boxes ("15 + 8 = 15 + 5 + □ = □ + 3 = □"): each box gets the number that
@@ -164,9 +166,30 @@ public static class ScreenReader
             var res = await engine.RecognizeAsync(bmp);
             return string.Join(" ", res.Lines.SelectMany(l => l.Words).Select(x => x.Text));
         }
-        async Task<string> ReadSideBySide(IList<Int32Rect> areas, int textHeight, double gap = 1.2)
+        async Task<string> ReadSideBySide(IList<Int32Rect> areas, int textHeight, double gap = 1.2, int size = 36, bool useMath = false)
         {
-            var (p, pw, ph) = await Task.Run(() => TextLines.SideBySide(px, w, h, areas, textHeight, 36, gap));
+            var (p, pw, ph) = await Task.Run(() => TextLines.SideBySide(px, w, h, areas, textHeight, size, gap));
+            if (useMath)
+            {
+                // The math reader on the joined-up numbers (handwriting-like fonts plain reading gives up on).
+                if (math == null) return "";
+                ulong key = RegionHash(p, pw, 0, 0, pw, ph);
+                string? latex; bool cached;
+                lock (MathCache) cached = MathCache.TryGetValue(key, out latex);
+                if (!cached)
+                {
+                    if (newReads >= maxNewMathReads) return "";
+                    newReads++;
+                    latex = await Task.Run(() => math.Read(p, pw * 4, 0, 0, pw, ph));
+                    lock (MathCache) { if (MathCache.Count > 400) MathCache.Clear(); MathCache[key] = latex; }
+                }
+                if (latex == null) return "";
+                // Only digits are expected here: Greek letters that look like handwritten digits are digits.
+                latex = Regex.Replace(latex, @"\\(sigma|varsigma|delta|partial)(?![a-zA-Z])", "6");
+                latex = Regex.Replace(latex, @"\\(tau)(?![a-zA-Z])", "7");
+                latex = Regex.Replace(latex, @"\\(vartheta)(?![a-zA-Z])", "9");
+                return Regex.Replace(latex, @"\\[a-zA-Z]+|[{}\\~ ]", "");
+            }
             if (log && Environment.GetEnvironmentVariable("KALKOLATORS_SCAN_DUMP") is { Length: > 0 } dump)
             {
                 var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
@@ -187,6 +210,88 @@ public static class ScreenReader
             int x1 = Math.Min(w, l.X + l.Width + px0), y1 = Math.Min(h, l.Y + l.Height + py);
             if (floor != null) y1 = Math.Min(y1, (int)floor.Value - 1);
             return new Int32Rect(x0, y0, x1 - x0, Math.Max(1, y1 - y0));
+        }
+
+        // A short line read badly as a whole: split it into numbers and signs (signs told by their shape)
+        // and read just the numbers, joined up ("6 × 7" -> "67", split after one digit).
+        async Task<Detection?> ReadByParts(Int32Rect line)
+        {
+            var area = Tight(line, null);
+            var pieces = TextLines.Pieces(px, w, h, area);
+            if (pieces.Count < 3 || pieces.Count > 24) return null;
+            int lineH = pieces.Max(p => p.Height);
+            int bgI = (area.Y * w + area.X) * 4;
+            int bgL = (px[bgI + 2] * 299 + px[bgI + 1] * 587 + px[bgI] * 114) / 1000;
+            var seq = new List<(char? Op, List<Int32Rect> Digits)>();
+            foreach (var p in pieces)
+            {
+                var op = TextLines.OperatorShape(px, w, h, p, bgL, lineH);
+                if (op != null) { seq.Add((op, new())); continue; }
+                if (p.Height < 0.5 * lineH) { if (log) notes.Add($"   pieces: small {p.Width}x{p.Height} of {lineH}"); return null; } // something small that isn't a sign
+                var prev = seq.Count > 0 ? seq[^1] : default;
+                if (seq.Count > 0 && prev.Op == null && p.X - (prev.Digits[^1].X + prev.Digits[^1].Width) <= 0.6 * lineH)
+                    prev.Digits.Add(p);
+                else seq.Add((null, new() { p }));
+            }
+            if (log) notes.Add($"   pieces: {string.Join(" ", pieces.Select(p => $"{p.Width}x{p.Height}"))} -> {string.Join("", seq.Select(s => s.Op?.ToString() ?? $"[{s.Digits.Count}]"))}");
+            while (seq.Count > 0 && seq[^1].Op == '=') seq.RemoveAt(seq.Count - 1);
+            // Must alternate: number, sign, number, ...
+            if (seq.Count < 3 || seq.Count % 2 == 0) return null;
+            for (int i = 0; i < seq.Count; i++) if ((i % 2 == 0) != (seq[i].Op == null)) return null;
+            var groups = seq.Where(s => s.Op == null).ToList();
+            var rects = groups.Select(g =>
+            {
+                int gx0 = g.Digits.Min(d => d.X), gx1 = g.Digits.Max(d => d.X + d.Width);
+                return new Int32Rect(Math.Max(0, gx0 - 2), area.Y, Math.Min(w, gx1 + 2) - Math.Max(0, gx0 - 2), area.Height);
+            }).ToList();
+            string joined = await ReadSideBySide(rects, lineH, 0.5);
+            var digits = Regex.Replace(joined, @"\s", "");
+            int total = groups.Sum(g => g.Digits.Count);
+            List<string>? nums = null;
+            if (digits.Length == total)
+            {
+                nums = new();
+                int at = 0;
+                foreach (var g in groups)
+                {
+                    var n = ColumnMath.TopNumber(digits.Substring(at, g.Digits.Count));
+                    if (n == null) { nums = null; break; }
+                    nums.Add(n); at += g.Digits.Count;
+                }
+            }
+            if (nums == null) // try again: bigger, and then with the math reader
+                foreach (var (size, useMath) in new[] { (56, false), (40, true) })
+                {
+                    string again = Regex.Replace(await ReadSideBySide(rects, lineH, 0.5, size, useMath), @"\s", "");
+                    if (log) notes.Add($"   by parts: {(useMath ? "math reader" : $"at {size}px")} \"{again}\"");
+                    if (again.Length != total) continue;
+                    var list = new List<string>();
+                    int at2 = 0;
+                    foreach (var g in groups)
+                    {
+                        var n = ColumnMath.TopNumber(again.Substring(at2, g.Digits.Count), lenient: useMath);
+                        if (n == null) { list = null; break; }
+                        list.Add(n); at2 += g.Digits.Count;
+                    }
+                    if (list != null) { nums = list; break; }
+                }
+            if (nums == null) // touching digits make the count differ: read them apart instead
+            {
+                var apartText = await ReadSideBySide(rects, lineH, 1.4);
+                if (log) notes.Add($"   by parts: joined \"{joined}\", apart \"{apartText}\"");
+                var apart = apartText.Split(' ', StringSplitOptions.RemoveEmptyEntries);
+                if (apart.Length != groups.Count) return null;
+                nums = apart.Select(a => ColumnMath.TopNumber(a)).ToList()!;
+                if (nums.Any(n => n == null)) return null;
+            }
+            var sb = new System.Text.StringBuilder();
+            int k = 0;
+            foreach (var s in seq)
+                sb.Append(s.Op == null ? nums[k++] : s.Op switch { '×' => " * ", '÷' => " / ", '−' => " - ", '=' => " = ", _ => " + " });
+            var box = new Rect(area.X, area.Y, area.Width, area.Height);
+            var det = MathScanner.FromMath(sb.ToString(), box);
+            if (log) notes.Add($"   by parts: \"{string.Join("", seq.Select(s => s.Op?.ToString() ?? $"[{s.Digits.Count}]"))}\" read \"{joined}\" -> {det?.Key ?? "-"}");
+            return det;
         }
 
         if (layout != null)
@@ -345,6 +450,15 @@ public static class ScreenReader
                     }
                 }
             }
+            if ((best.Count == 0 || Coverage(best, strip) < 0.75) && strip.Glyphs <= 24 && strip.LineHeight >= 10)
+            {
+                var parts = await ReadByParts(strip.Line);
+                if (parts != null && (best.Count == 0 || parts.Box.Width > best.Sum(d => d.Box.Width) * 1.2))
+                {
+                    foreach (var d in best) uncertain.Remove(d);
+                    best = new() { parts };
+                }
+            }
             if (log && best.Count > 0) notes.Add($"   kept: {string.Join(" ; ", best.Select(d => $"{d.Key} {d.Box} unsure={uncertain.Contains(d)}"))}");
             detections.AddRange(best);
         }
@@ -446,8 +560,7 @@ public static class ScreenReader
                     .Where(b => Math.Abs((b.Top + b.Bottom) / 2 - (d.Box.Top + d.Box.Bottom) / 2) < 0.5 * b.Height)
                     .OrderBy(b => b.Left).Cast<Rect?>().FirstOrDefault();
                 if (slot == null) continue;
-                var box = d.Box; box.Union(slot.Value);
-                detections[i] = d with { Box = box, AnswerAt = slot };
+                detections[i] = d with { AnswerAt = slot };
             }
 
         // The same problem seen twice (e.g. repeated on screen) is kept once per place.

@@ -367,6 +367,70 @@ public static class TextLines
         return n;
     }
 
+    /// <summary>The separate characters of an area (runs of columns with ink), each cut to its ink.</summary>
+    public static List<Int32Rect> Pieces(byte[] px, int w, int h, Int32Rect r)
+    {
+        byte L(int x, int y) { int i = (y * w + x) * 4; return (byte)((px[i + 2] * 299 + px[i + 1] * 587 + px[i] * 114) / 1000); }
+        int bg = L(r.X, r.Y);
+        bool Ink(int x, int y) => Math.Abs(L(x, y) - bg) > 70;
+        var list = new List<Int32Rect>();
+        int x0 = -1;
+        for (int x = r.X; x <= r.X + r.Width; x++)
+        {
+            bool ink = false;
+            if (x < r.X + r.Width) for (int y = r.Y; y < r.Y + r.Height && !ink; y++) ink = Ink(x, y);
+            if (ink && x0 < 0) x0 = x;
+            if (!ink && x0 >= 0)
+            {
+                int y0 = r.Y + r.Height, y1 = r.Y;
+                for (int xx = x0; xx < x; xx++) for (int y = r.Y; y < r.Y + r.Height; y++) if (Ink(xx, y)) { y0 = Math.Min(y0, y); y1 = Math.Max(y1, y); }
+                list.Add(new Int32Rect(x0, y0, x - x0, y1 - y0 + 1));
+                x0 = -1;
+            }
+        }
+        return list;
+    }
+
+    /// <summary>Which operator a character is, by its shape: "+", "−", "×", "÷" or "=" (null for anything else).
+    /// <paramref name="bg"/> is the background brightness, <paramref name="lineH"/> the height of the digits.</summary>
+    public static char? OperatorShape(byte[] px, int w, int h, Int32Rect p, int bg, int lineH)
+    {
+        byte L(int x, int y) { int i = (y * w + x) * 4; return (byte)((px[i + 2] * 299 + px[i + 1] * 587 + px[i] * 114) / 1000); }
+        bool Ink(int x, int y) => x >= 0 && y >= 0 && x < w && y < h && Math.Abs(L(x, y) - bg) > 70;
+        int W = p.Width, H = p.Height;
+        if (W < 3 || H > 0.85 * lineH || W > 1.6 * lineH) return null;
+        int x0 = p.X, x1 = p.X + W, y0 = p.Y, y1 = p.Y + H;
+        if (H <= 0.35 * W && W >= 4) return '−'; // a flat bar (an "=" has two, and is taller)
+        int cx = x0 + W / 2;
+        var runs = new List<(int From, int To)>();
+        int? open = null;
+        for (int y = y0; y <= y1; y++)
+        {
+            bool ink = y < y1 && (Ink(cx - 1, y) || Ink(cx, y) || Ink(cx + 1, y));
+            if (ink && open == null) open = y;
+            if (!ink && open != null) { runs.Add((open.Value, y)); open = null; }
+        }
+        int Span(int y) { int n = 0; for (int x = x0; x < x1; x++) if (Ink(x, y)) n++; return n; }
+        if (runs.Count == 3 && Span((runs[1].From + runs[1].To) / 2) >= 0.7 * W) return '÷';
+        if (runs.Count == 2 && Span((runs[0].From + runs[0].To) / 2) >= 0.7 * W && Span((runs[1].From + runs[1].To) / 2) >= 0.7 * W
+            && runs[0].To - runs[0].From <= 0.35 * H && runs[1].To - runs[1].From <= 0.35 * H) return '=';
+        if (runs.Count != 1 || W < 4 || H < 4 || W > 1.7 * H || H > 1.7 * W) return null;
+        int down = runs[0].To - runs[0].From;
+        int my = y0 + H / 2, across = 0;
+        for (int x = x0; x < x1; x++) if (Ink(x, my - 1) || Ink(x, my) || Ink(x, my + 1)) across++;
+        bool Corner(int cx0, int cy0)
+        {
+            int qw = Math.Max(1, W * 3 / 10), qh = Math.Max(1, H * 3 / 10);
+            for (int y = cy0; y < cy0 + qh; y++) for (int x = cx0; x < cx0 + qw; x++) if (Ink(x, y)) return true;
+            return false;
+        }
+        int rx = x1 - Math.Max(1, W * 3 / 10), ry = y1 - Math.Max(1, H * 3 / 10);
+        bool tl = Corner(x0, y0), tr = Corner(rx, y0), bl = Corner(x0, ry), br = Corner(rx, ry);
+        if (down >= 0.85 * H && across >= 0.85 * W && !tl && !tr && !bl && !br) return '+';
+        if (tl && tr && bl && br && down < 0.85 * H) return '×';
+        return null;
+    }
+
     /// <summary>Splits the operator off the front of a row ("× 6", "+ 21"), recognising it by its shape:
     /// "×" crosses corner to corner, "+" has a stroke straight down the middle, "−" is a flat bar.
     /// Returns the operator and the area of the number after it, or null.</summary>
@@ -607,19 +671,25 @@ public static class TextLines
             Box r;
             if (g.W >= 2.5 * g.H) // the bar alone (its dots are separate shapes): look above and below it
             {
-                int cy = (g.Y0 + g.Y1) / 2, reach = (int)(0.7 * g.W);
+                int cy = (g.Y0 + g.Y1) / 2, reach = (int)(1.0 * g.W);
                 r = new Box(g.X0, Math.Max(0, cy - reach), g.X1, Math.Min(h, cy + reach + 1));
             }
-            else if (g.H >= 0.6 * g.W && g.H <= 1.6 * g.W) r = g;
+            else if (g.H <= 1.6 * g.W) r = g;
             else continue;
             if (found.Any(f => f.X0 < r.X1 && r.X0 < f.X1 && f.Y0 < r.Y1 && r.Y0 < f.Y1)) continue;
 
             int bg = L(Math.Max(0, r.X0 - 1), Math.Max(0, r.Y0 - 1));
             // Two tries: small signs blur together where dot and bar are close, so also count only the darkest pixels.
             Box? hit = null;
-            foreach (int thr in new[] { 70, 130 })
+            // Also look a little above and below: a dot can join the bar as one shape and the other stay apart.
+            var tall = new Box(g.X0, Math.Max(0, g.Y0 - (int)(0.6 * g.W)), g.X1, Math.Min(h, g.Y1 + (int)(0.6 * g.W)));
+            foreach (var area in new[] { r, tall })
             {
-                hit = DivideAt(r, thr);
+                foreach (int thr in new[] { 70, 100, 130, 45 })
+                {
+                    hit = DivideAt(area, thr);
+                    if (hit != null) break;
+                }
                 if (hit != null) break;
             }
             if (hit != null) found.Add(hit.Value);

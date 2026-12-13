@@ -76,7 +76,10 @@ public static class ColumnMath
     public static string? TopNumber(string row, bool lenient = false)
     {
         var t = Plain(row).Trim();
-        if (lenient) t = new string(t.Select(c => c switch { 'H' or 'h' or 'Y' or 'y' or 'u' => '4', _ => c }).ToArray());
+        if (lenient) t = new string(t.Select(c => c switch
+        {
+            'H' or 'h' or 'Y' or 'y' or 'u' => '4', 'G' or 'b' => '6', 'T' => '7', 'Z' or 'z' => '2', _ => c,
+        }).ToArray());
         t = FixDigits(t, lenient);
         return NumberOnly.IsMatch(t) ? Digits(t) : null;
     }

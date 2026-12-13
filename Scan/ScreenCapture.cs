@@ -204,4 +204,78 @@ internal static class ScreenCapture
     [DllImport("gdi32.dll")] private static extern bool DeleteDC(IntPtr hdc);
     [DllImport("gdi32.dll")]
     private static extern int GetDIBits(IntPtr hdc, IntPtr bmp, uint start, uint lines, byte[] bits, ref BitmapInfo info, uint usage);
+
+    /// <summary>Paints over the pixels marked in <paramref name="mask"/> (grown by 2 pixels for soft edges), so our own
+    /// drawings vanish from a capture. Where the page around a covered spot is the same as in <paramref name="previous"/>
+    /// (the last cleaned capture of the same area), the spot is copied from it; elsewhere each covered pixel takes the
+    /// nearest uncovered pixel across or down, whichever gap is narrower (so thin lines are filled from their sides).</summary>
+    /// <returns>How many pixels marked 1 had to be guessed (not copied from <paramref name="previous"/>);
+    /// pixels marked 2 are filled the same way but not counted.</returns>
+    public static int FillMasked(byte[] px, int w, int h, byte[] mask, byte[]? previous = null)
+    {
+        int guessed = 0;
+        var m = new byte[w * h];
+        const int R = 2;
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                if (mask[y * w + x] == 0) continue;
+                for (int yy = Math.Max(0, y - R); yy <= Math.Min(h - 1, y + R); yy++)
+                    for (int xx = Math.Max(0, x - R); xx <= Math.Min(w - 1, x + R); xx++)
+                        m[yy * w + xx] = Math.Max(m[yy * w + xx], mask[y * w + x]);
+            }
+        bool Same(int i) // uncovered pixel i unchanged since the previous capture
+        {
+            int d = Math.Abs(px[i * 4] - previous![i * 4]) + Math.Abs(px[i * 4 + 1] - previous[i * 4 + 1]) + Math.Abs(px[i * 4 + 2] - previous[i * 4 + 2]);
+            return d < 40;
+        }
+        // Nearest uncovered pixel left/right (per row) and up/down (per column).
+        var left = new int[w * h]; var right = new int[w * h]; var up = new int[w * h]; var down = new int[w * h];
+        for (int y = 0; y < h; y++)
+        {
+            int last = -1;
+            for (int x = 0; x < w; x++) { int i = y * w + x; if (m[i] == 0) last = x; else left[i] = last; }
+            last = -1;
+            for (int x = w - 1; x >= 0; x--) { int i = y * w + x; if (m[i] == 0) last = x; else right[i] = last; }
+        }
+        for (int x = 0; x < w; x++)
+        {
+            int last = -1;
+            for (int y = 0; y < h; y++) { int i = y * w + x; if (m[i] == 0) last = y; else up[i] = last; }
+            last = -1;
+            for (int y = h - 1; y >= 0; y--) { int i = y * w + x; if (m[i] == 0) last = y; else down[i] = last; }
+        }
+        var src = (byte[])px.Clone();
+        for (int y = 0; y < h; y++)
+            for (int x = 0; x < w; x++)
+            {
+                int i = y * w + x;
+                if (m[i] == 0) continue;
+                int l = left[i], r = right[i], u = up[i], d = down[i];
+                if (previous != null)
+                {
+                    // Copy from the previous capture when the page around this spot hasn't changed.
+                    int seen = 0, same = 0;
+                    if (l >= 0) { seen++; if (Same(y * w + l)) same++; }
+                    if (r >= 0) { seen++; if (Same(y * w + r)) same++; }
+                    if (u >= 0) { seen++; if (Same(u * w + x)) same++; }
+                    if (d >= 0) { seen++; if (Same(d * w + x)) same++; }
+                    if (seen > 0 && same == seen)
+                    {
+                        Buffer.BlockCopy(previous, i * 4, px, i * 4, 4);
+                        continue;
+                    }
+                }
+                int dl = l < 0 ? int.MaxValue : x - l, dr = r < 0 ? int.MaxValue : r - x;
+                int du = u < 0 ? int.MaxValue : y - u, dd = d < 0 ? int.MaxValue : d - y;
+                int hGap = l >= 0 && r >= 0 ? r - l : int.MaxValue, vGap = u >= 0 && d >= 0 ? d - u : int.MaxValue;
+                int from;
+                if (hGap <= vGap && (l >= 0 || r >= 0)) from = y * w + (dl <= dr ? l : r);
+                else if (u >= 0 || d >= 0) from = (du <= dd ? u : d) * w + x;
+                else continue;
+                Buffer.BlockCopy(src, from * 4, px, i * 4, 4);
+                if (m[i] == 1) guessed++; // 2 = always-there parts (frame, status bar): not counted
+            }
+        return guessed;
+    }
 }

@@ -63,6 +63,15 @@ public partial class MainWindow : Window
             }
         }
 
+        // "--image picture.png" opens a picture in Scan mode.
+        int img = Array.FindIndex(args, a => a.Equals("--image", StringComparison.OrdinalIgnoreCase));
+        if (img >= 0 && img + 1 < args.Length)
+        {
+            _mode = Mode.Scan;
+            string path = System.IO.Path.GetFullPath(args[img + 1]);
+            Loaded += (_, _) => ((ScanView)View(Mode.Scan)).OpenImageFile(path);
+        }
+
         BuildConverterNav();
         _navItems.AddRange(new[] { NavSolver, NavStandard, NavGraphing, NavScan, NavSettings });
         foreach (var item in _navItems) item.IsChecked = (string)item.Tag == NavTag;
@@ -279,6 +288,12 @@ public partial class MainWindow : Window
             e.Handled = true;
         else if (_mode == Mode.Converter && View(Mode.Converter) is ConverterView c && c.HandleKey(e.Key))
             e.Handled = true;
+        else if (_mode == Mode.Scan && e.Key == Key.V && Keyboard.Modifiers == ModifierKeys.Control
+                 && View(Mode.Scan) is ScanView scan)
+        {
+            scan.PasteFromClipboard(); // Ctrl+V: scan a pasted image
+            e.Handled = true;
+        }
     }
 
     // ---------- Win32 ----------

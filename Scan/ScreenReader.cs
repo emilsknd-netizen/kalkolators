@@ -25,7 +25,8 @@ public static class ScreenReader
     private static readonly Dictionary<ulong, string?> MathCache = new();
     private const int MaxNewMathReads = 2; // per scan; more get picked up on the next scans
 
-    public static async Task<Result> ReadAsync(OcrEngine engine, LatexOcr? math, byte[] px, int w, int h, bool log = false)
+    public static async Task<Result> ReadAsync(OcrEngine engine, LatexOcr? math, byte[] px, int w, int h, bool log = false,
+                                             int maxNewMathReads = MaxNewMathReads)
     {
         var notes = new List<string>();
         List<TextLines.Block> blocks = new();
@@ -97,6 +98,7 @@ public static class ScreenReader
                     }
                 }
             }
+            if (log && best.Count > 0) notes.Add($"   kept: {string.Join(" ; ", best.Select(d => $"{d.Key} {d.Box} unsure={uncertain.Contains(d)}"))}");
             detections.AddRange(best);
         }
 
@@ -108,7 +110,9 @@ public static class ScreenReader
                 foreach (var strip in layout.Strips)
                 {
                     var lineRect = new Rect(strip.Line.X, strip.Line.Y, strip.Line.Width, strip.Line.Height);
+                    lineRect.Inflate(0, strip.LineHeight); // re-read boxes can come out taller than the line
                     if (!uncertain.Any(d => lineRect.Contains(Center(d.Box)))) continue;
+                    if (log) notes.Add($"second opinion for line @{strip.Line.X},{strip.Line.Y}");
                     blocks.Insert(0, new TextLines.Block(strip.Line, strip.Glyphs, true));
                 }
 
@@ -120,7 +124,11 @@ public static class ScreenReader
                 var probe = area; probe.Inflate(6, 6);
                 var inside = allWords.Where(x => probe.Contains(Center(x.Box))).ToList();
                 bool found = detections.Any(d => probe.Contains(Center(d.Box)) && !uncertain.Contains(d));
-                if (!IsMathCandidate(block, inside, found)) continue;
+                if (!IsMathCandidate(block, inside, found))
+                {
+                    if (log) notes.Add($"skip block @{block.Box.X},{block.Box.Y} {block.Box.Width}x{block.Box.Height} structured={block.Structured} words=\"{string.Join(" ", inside.Select(x => x.Text))}\" solved={found}");
+                    continue;
+                }
 
                 // Read with some margin, from cache when this exact picture was read before.
                 int pad = Math.Max(4, block.Box.Height / 6);
@@ -132,7 +140,7 @@ public static class ScreenReader
                 lock (MathCache) cached = MathCache.TryGetValue(key, out latex);
                 if (!cached)
                 {
-                    if (newReads >= MaxNewMathReads) continue;
+                    if (newReads >= maxNewMathReads) continue;
                     newReads++;
                     latex = await Task.Run(() => math.Read(px, w * 4, x0, y0, x1 - x0, y1 - y0));
                     lock (MathCache)
@@ -147,7 +155,8 @@ public static class ScreenReader
                 if (det == null) continue;
                 // The math reader is better at formulas: it replaces what plain text reading found here,
                 // unless its block only covers part of that problem (widely spaced problems can be cut up).
-                var here = detections.Where(d => probe.Contains(Center(d.Box))).ToList();
+                var here = detections.Where(d => probe.Contains(Center(d.Box)) ||
+                                                 (uncertain.Contains(d) && d.Box.IntersectsWith(area))).ToList();
                 if (here.Any(d => d.Box.Width > area.Width * 1.15)) continue;
                 detections.RemoveAll(here.Contains);
                 detections.Add(det);
@@ -188,12 +197,19 @@ public static class ScreenReader
         return hash;
     }
 
+    private static readonly HashSet<string> Instructions = new()
+    {
+        "solve", "calculate", "simplify", "evaluate", "compute", "find", "expand", "factor", "factorise", "factorize",
+    };
+
     private static bool NeedsRetry(TextLines.Strip strip, List<(string Text, Rect Box)> words, List<Detection> best)
     {
         if (strip.Glyphs > 40 || strip.Line.Width > 40 * strip.LineHeight) return false; // long text lines read fine
         if (strip.LineHeight < 14) return false;                                          // small text reads fine; tiny bits are fragments
         if (best.Count > 0) return Coverage(best, strip) < 0.6;                         // partly solved
         if (words.Count == 0) return true;                                                // nothing read
+        // "Solve:" or "Calculate" with nothing solvable after it: the problem itself was probably skipped.
+        if (words.Any(x => Instructions.Contains(x.Text.TrimEnd(':', '.').ToLowerInvariant()))) return true;
         // Something was read: retry only if it contains a math sign (not plain text like "page 12").
         return words.Any(x => x.Text.Any(c => "+-−–—×÷=*/".Contains(c)));
     }

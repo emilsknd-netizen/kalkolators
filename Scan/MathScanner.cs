@@ -32,9 +32,13 @@ public static class MathScanner
         var found = new List<Detection>();
         // Split the line into runs of consecutive "mathy" words.
         var run = new List<(string Text, System.Windows.Rect Box)>();
+        bool first = true;
         foreach (var (text, box) in words.Append((null!, default)))
         {
-            string? norm = text == null ? null : Normalize(text); // null entry flushes the last run
+            // A list label at the start of the line ("1)", "2.", "b)") isn't part of the problem.
+            bool label = first && text != null && Regex.IsMatch(text.Trim(), @"^\(?(\d{1,2}|[a-hA-H])[).]$");
+            first = false;
+            string? norm = text == null || label ? null : Normalize(text); // null entry flushes the last run
             if (norm != null) { run.Add((norm, box)); continue; }
             if (run.Count > 0 && TrySolve(run, out var det)) found.Add(det!);
             run.Clear();

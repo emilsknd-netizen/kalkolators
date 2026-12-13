@@ -1,8 +1,10 @@
+using System.IO;
 using System.Runtime.InteropServices.WindowsRuntime;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
 using System.Windows.Media;
+using System.Windows.Media.Imaging;
 using System.Windows.Threading;
 using Kalkolators.Scan;
 using Windows.Graphics.Imaging;
@@ -37,13 +39,25 @@ public partial class ScanView : UserControl
     private string? _selectedKey, _shownKey;
     private double _dpiX = 1, _dpiY = 1;
 
+    // A pasted or dropped image being scanned instead of the screen.
+    private BitmapSource? _image;
+    private byte[] _imgPixels = Array.Empty<byte>();
+    private int _imgW, _imgH;
+    private bool _imageReadPending;
+    private const int MaxImageSide = 2600; // bigger pictures are scaled down (faster, and plenty for text)
+
     public ScanView()
     {
         InitializeComponent();
         _timer.Tick += async (_, _) => await ScanOnce();
         Loaded += (_, _) => { _lastHash = 0; _timer.Start(); };
         _mathLoad ??= Task.Run(() => { try { return LatexOcr.TryLoad(); } catch { return null; } });
-        _mathLoad.ContinueWith(t => Dispatcher.BeginInvoke(() => { _math = t.Result; _lastHash = 0; }));
+        _mathLoad.ContinueWith(t => Dispatcher.BeginInvoke(() =>
+        {
+            _math = t.Result;
+            _lastHash = 0;
+            if (_image != null && _math != null) _ = ReadImage(); // read again, now with fractions and roots
+        }));
         Unloaded += (_, _) => _timer.Stop();
         Theme.Changed += OnThemeChanged;
         ShowIntro();
@@ -66,7 +80,7 @@ public partial class ScanView : UserControl
 
     private async Task ScanOnce()
     {
-        if (_busy || _paused || _engine == null || !IsVisible) return;
+        if (_busy || _paused || _image != null || _engine == null || !IsVisible) return;
         var win = Window.GetWindow(this);
         if (win == null || win.WindowState == WindowState.Minimized) return;
         if (ScanArea.ActualWidth < 40 || ScanArea.ActualHeight < 40) return;
@@ -108,7 +122,7 @@ public partial class ScanView : UserControl
 
             var debugLog = Environment.GetEnvironmentVariable("KALKOLATORS_SCAN_DEBUG");
             var read = await ScreenReader.ReadAsync(_engine, _math, pixels, w, h, log: !string.IsNullOrEmpty(debugLog));
-            if (_paused) return;
+            if (_paused || _image != null) return;
             _detections = read.Detections;
             if (!string.IsNullOrEmpty(debugLog))
             {
@@ -128,6 +142,7 @@ public partial class ScanView : UserControl
         finally
         {
             _busy = false;
+            if (_imageReadPending) { _imageReadPending = false; _ = ReadImage(); }
         }
     }
 
@@ -161,7 +176,7 @@ public partial class ScanView : UserControl
         Overlay.Children.Clear();
         if (_detections.Count == 0)
         {
-            SetStatus("Looking for math… move the window over a problem");
+            SetStatus(_image != null ? "No math found in this image" : "Looking for math… move the window over a problem");
             _selectedKey = null;
             if (_shownKey != null) ShowIntro();
             return;
@@ -172,7 +187,7 @@ public partial class ScanView : UserControl
 
         foreach (var d in _detections)
         {
-            var r = new Rect(d.Box.X / _dpiX, d.Box.Y / _dpiY, d.Box.Width / _dpiX, d.Box.Height / _dpiY);
+            var r = ToView(d.Box);
             r.Inflate(10, 8);
             bool selected = d.Key == _selectedKey;
 
@@ -213,6 +228,185 @@ public partial class ScanView : UserControl
         }
     }
 
+    /// <summary>Maps a detection box (pixels of what was read) to a spot on the overlay.</summary>
+    private Rect ToView(Rect box)
+    {
+        if (_image == null || _imgW == 0 || PastedImage.ActualWidth <= 0)
+            return new Rect(box.X / _dpiX, box.Y / _dpiY, box.Width / _dpiX, box.Height / _dpiY);
+        double s = PastedImage.ActualWidth / _imgW;
+        var o = PastedImage.TranslatePoint(new Point(0, 0), Overlay);
+        return new Rect(o.X + box.X * s, o.Y + box.Y * s, box.Width * s, box.Height * s);
+    }
+
+    // ================= pasted / dropped images =================
+
+    private static readonly string[] ImageExtensions = { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp", ".heic", ".jfif" };
+
+    private void Paste_Click(object sender, RoutedEventArgs e) => PasteFromClipboard();
+
+    /// <summary>Ctrl+V: scans the image on the clipboard (a screenshot, a copied picture or a copied image file).</summary>
+    public void PasteFromClipboard()
+    {
+        BitmapSource? img = null;
+        try
+        {
+            if (Clipboard.ContainsData("PNG") && Clipboard.GetData("PNG") is MemoryStream png)
+                img = Decode(png);
+            else if (Clipboard.ContainsFileDropList())
+            {
+                var file = Clipboard.GetFileDropList().Cast<string>().FirstOrDefault(IsImageFile);
+                if (file != null) img = LoadFile(file);
+            }
+            else if (Clipboard.ContainsImage())
+                img = Clipboard.GetImage();
+        }
+        catch { img = null; }
+
+        if (img == null)
+            SetStatus("The clipboard has no image. Copy a picture or take a screenshot (Win+Shift+S) first.", error: true);
+        else
+            ShowImage(img);
+    }
+
+    /// <summary>Opens an image file for scanning (used by "Kalkolators.exe --image picture.png").</summary>
+    public void OpenImageFile(string path)
+    {
+        try { ShowImage(LoadFile(path)); }
+        catch { SetStatus("Couldn't open " + Path.GetFileName(path) + " as an image.", error: true); }
+    }
+
+    private void View_DragOver(object sender, DragEventArgs e)
+    {
+        bool ok = e.Data.GetDataPresent(DataFormats.FileDrop)
+            ? (e.Data.GetData(DataFormats.FileDrop) as string[])?.Any(IsImageFile) == true
+            : e.Data.GetDataPresent(DataFormats.Bitmap);
+        e.Effects = ok ? DragDropEffects.Copy : DragDropEffects.None;
+        e.Handled = true;
+    }
+
+    private void View_Drop(object sender, DragEventArgs e)
+    {
+        BitmapSource? img = null;
+        try
+        {
+            if (e.Data.GetData(DataFormats.FileDrop) is string[] files && files.FirstOrDefault(IsImageFile) is { } file)
+                img = LoadFile(file);
+            else if (e.Data.GetData(DataFormats.Bitmap) is BitmapSource bmp)
+                img = bmp;
+        }
+        catch { img = null; }
+        if (img == null) SetStatus("That file couldn't be opened as an image.", error: true);
+        else ShowImage(img);
+    }
+
+    private static bool IsImageFile(string path) =>
+        ImageExtensions.Contains(Path.GetExtension(path).ToLowerInvariant());
+
+    private static BitmapSource LoadFile(string path)
+    {
+        using var fs = File.OpenRead(path);
+        return Decode(fs);
+    }
+
+    private static BitmapSource Decode(Stream s)
+    {
+        var frame = System.Windows.Media.Imaging.BitmapDecoder.Create(s, BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad).Frames[0];
+        frame.Freeze();
+        return frame;
+    }
+
+    /// <summary>Shows the image in place of the see-through area and reads it.</summary>
+    private void ShowImage(BitmapSource src)
+    {
+        // Big photos are scaled down; small ones are read as they are.
+        double max = Math.Max(src.PixelWidth, src.PixelHeight);
+        if (max > MaxImageSide) src = new TransformedBitmap(src, new ScaleTransform(MaxImageSide / max, MaxImageSide / max));
+
+        var conv = new FormatConvertedBitmap(src, PixelFormats.Bgra32, null, 0);
+        int w = conv.PixelWidth, h = conv.PixelHeight, stride = w * 4;
+        var px = new byte[stride * h];
+        conv.CopyPixels(px, stride, 0);
+        FlattenOnWhite(px);
+
+        var shown = BitmapSource.Create(w, h, 96, 96, PixelFormats.Bgra32, null, px, stride);
+        shown.Freeze();
+        (_image, _imgPixels, _imgW, _imgH) = (shown, px, w, h);
+
+        PastedImage.Source = shown;
+        ImageLayer.Visibility = Visibility.Visible;
+        BackButton.Visibility = Visibility.Visible;
+        PauseButton.Visibility = Visibility.Collapsed;
+        _detections = new();
+        Overlay.Children.Clear();
+        _ = ReadImage();
+    }
+
+    /// <summary>Transparent parts become white (as they'd look on a page), so text in them can be read.</summary>
+    private static void FlattenOnWhite(byte[] px)
+    {
+        bool anyAlpha = false;
+        for (int i = 3; i < px.Length; i += 4) if (px[i] != 0) { anyAlpha = true; break; }
+        for (int i = 0; i < px.Length; i += 4)
+        {
+            int a = anyAlpha ? px[i + 3] : 255; // all-zero alpha means the alpha is just missing
+            if (a < 255)
+                for (int k = 0; k < 3; k++) px[i + k] = (byte)((px[i + k] * a + 255 * (255 - a)) / 255);
+            px[i + 3] = 255;
+        }
+    }
+
+    private async Task ReadImage()
+    {
+        if (_image == null || _engine == null) return;
+        if (_busy) { _imageReadPending = true; return; } // a screen scan is still running
+        _busy = true;
+        var image = _image;
+        SetStatus(_math == null ? "Reading the image… (the math reader is still loading)" : "Reading the image…");
+        try
+        {
+            await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded); // let the image lay out first
+            var read = await ScreenReader.ReadAsync(_engine, _math, _imgPixels, _imgW, _imgH, maxNewMathReads: 40);
+            if (_image != image) return; // closed or replaced meanwhile
+            _detections = read.Detections;
+            _selectedKey = null;
+            _shownKey = null;
+            Render();
+            if (_detections.Count == 0) SetStatus("No math found in this image");
+        }
+        catch (Exception ex)
+        {
+            SetStatus("Couldn't read the image: " + ex.Message, error: true);
+        }
+        finally
+        {
+            _busy = false;
+        }
+    }
+
+    private void Back_Click(object sender, RoutedEventArgs e) => CloseImage();
+
+    /// <summary>Back to scanning whatever is behind the window.</summary>
+    private void CloseImage()
+    {
+        _image = null;
+        PastedImage.Source = null;
+        ImageLayer.Visibility = Visibility.Collapsed;
+        BackButton.Visibility = Visibility.Collapsed;
+        PauseButton.Visibility = Visibility.Visible;
+        _detections = new();
+        Overlay.Children.Clear();
+        _lastHash = 0;
+        ShowIntro();
+        SetStatus(_paused ? "Paused" : "Looking for math…");
+    }
+
+    private void ScanArea_SizeChanged(object sender, SizeChangedEventArgs e)
+    {
+        // Keep the boxes on the image when the window is resized.
+        if (_image != null && _detections.Count > 0)
+            Dispatcher.BeginInvoke(Render, DispatcherPriority.Loaded);
+    }
+
     // ================= side panel & status =================
 
     private void ShowIntro()
@@ -228,7 +422,8 @@ public partial class ScanView : UserControl
         sp.Children.Add(Label("Tips", 15, TextMain, FontWeights.SemiBold, new Thickness(0, 0, 0, 4)));
         foreach (var tip in new[]
         {
-            "Click a red box to see how that problem is solved.",
+            "Click a highlighted box to see how that problem is solved.",
+            "To scan a picture instead, paste it with Ctrl+V or drop an image file on the left panel.",
             "Clear, printed math works best. Handwriting, stacked fractions and exponents are often not recognized.",
             "Clicks in the clear area go through to the window behind, so you can scroll it while scanning.",
             "The window stays on top while you're in Scan mode.",

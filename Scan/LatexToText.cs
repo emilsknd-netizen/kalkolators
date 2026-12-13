@@ -13,12 +13,30 @@ public static class LatexToText
     {
         try
         {
-            var p = new P(latex.Trim());
+            var p = new P(Clean(latex));
             string s = p.Seq(endOn: '\0');
             s = s.Trim().TrimEnd('.', ',', ';').Trim();
             return s.Length == 0 ? null : s;
         }
         catch (FormatException) { return null; }
+    }
+
+    /// <summary>
+    /// Fixes the math reader's usual slips: list labels in front of a problem ("1)", "b.", "\Im)" for a
+    /// misread "3)") are dropped, and a Greek chi read for the letter x becomes x again.
+    /// </summary>
+    private static string Clean(string latex)
+    {
+        var s = latex.Trim();
+        s = System.Text.RegularExpressions.Regex.Replace(s,
+            @"^\s*(?:\^\{\s*)?(?:\d{1,2}|[a-hA-H]|\\[A-Za-z]+|\\math[a-z]+\{[^{}]{1,4}\})\s*(?:\)|\.(?=\s|\\|~))\s*\}?\s*(?:\\quad|\\qquad|\\[,;: !]|~|\s)*",
+            "");
+        // An instruction in front ("Solve:", \mathrm{Simplify.}) isn't part of the math.
+        s = System.Text.RegularExpressions.Regex.Replace(s,
+            @"^(?:\\(?:mathrm|text|textbf|mathbf|mathit)\{\s*)?(?:solve|calculate|simplify|evaluate|compute|find|expand|factori[sz]e|factor)\s*[.:]?\s*\}?\s*[.:]?\s*(?:\\quad|\\qquad|\\[,;: !]|~|\s)*",
+            "", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
+        s = System.Text.RegularExpressions.Regex.Replace(s, @"\\chi(?![A-Za-z])", "x");
+        return s.Trim();
     }
 
     private static readonly HashSet<string> Functions = new()

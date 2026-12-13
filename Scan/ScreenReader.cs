@@ -69,6 +69,7 @@ public static class ScreenReader
         List<TextLines.Block> blocks = new();
         var layout = await Task.Run(() => TextLines.Build(px, w, h, out blocks));
         if (layout == null && blocks.Count == 0) return new Result(new(), null, notes);
+        if (layout?.Source != null) px = layout.Source; // with answer boxes painted out
 
         // Pass 1: everything at once.
         var perStrip = new List<(string Text, Rect Box)>[layout?.Strips.Count ?? 0];
@@ -85,54 +86,163 @@ public static class ScreenReader
                     var box = layout.ToSource(new Rect(r.X, r.Y, r.Width, r.Height), out int strip);
                     perStrip[strip].Add((word.Text, box));
                 }
+            for (int i = 0; i < perStrip.Length; i++) perStrip[i] = FixWords(perStrip[i], layout);
+        }
+
+        if (log && layout != null)
+        {
+            notes.Add("answer boxes: " + string.Join("  ", layout.AnswerBoxes.Select(b => $"[{b.X},{b.Y} {b.Width}x{b.Height}]")));
+            notes.Add("divide signs: " + string.Join("  ", layout.DivideSigns.Select(b => $"[{b.X},{b.Y} {b.Width}x{b.Height}]")));
         }
 
         // Column problems first (numbers stacked over an answer line); their lines aren't read again below.
         var stacked = ColumnMath.Find(perStrip);
 
-        // A column problem whose bottom row is one or two lone characters ("×    4"): plain reading
-        // returns nothing for single characters, so read the row under such a number as one piece.
-        if (layout != null)
-            foreach (var (topText, topBox) in ColumnMath.LooseNumbers(perStrip, stacked))
+        // Column problems that plain reading missed in part: pairs of lines, one above the other with
+        // the lower one ending on an answer line (or with a number read above it). Missing rows are
+        // read again on their own, then by the math reader (handwriting-style fonts).
+        int newReads = 0;
+        async Task<string?> ReadMath(Int32Rect r)
+        {
+            if (math == null || r.Width < 4 || r.Height < 4) return null;
+            ulong key = RegionHash(px, w, r.X, r.Y, r.Width, r.Height);
+            string? latex; bool cached;
+            lock (MathCache) cached = MathCache.TryGetValue(key, out latex);
+            if (cached) return latex;
+            if (newReads >= maxNewMathReads) return null;
+            newReads++;
+            latex = await Task.Run(() => math.Read(px, w * 4, r.X, r.Y, r.Width, r.Height));
+            lock (MathCache) { if (MathCache.Count > 400) MathCache.Clear(); MathCache[key] = latex; }
+            return latex;
+        }
+        async Task<string> ReadPlain(Int32Rect r, int textHeight)
+        {
+            var crop = await Task.Run(() => TextLines.CropRect(px, w, h, r, textHeight, 30));
+            using var bmp = SoftwareBitmap.CreateCopyFromBuffer(crop.Pixels.AsBuffer(), BitmapPixelFormat.Bgra8,
+                crop.Width, crop.Height, BitmapAlphaMode.Premultiplied);
+            var res = await engine.RecognizeAsync(bmp);
+            return string.Join(" ", res.Lines.SelectMany(l => l.Words).Select(x => x.Text));
+        }
+        async Task<string> ReadSideBySide(IList<Int32Rect> areas, int textHeight, double gap = 1.2)
+        {
+            var (p, pw, ph) = await Task.Run(() => TextLines.SideBySide(px, w, h, areas, textHeight, 36, gap));
+            if (log && Environment.GetEnvironmentVariable("KALKOLATORS_SCAN_DUMP") is { Length: > 0 } dump)
             {
-                double th = topBox.Height;
-                var under = layout.Strips.Select((s, i) => (s, i)).Where(x => perStrip[x.i].Count == 0).Where(x =>
-                {
-                    var l = x.s.Line;
-                    double gap = l.Y - topBox.Bottom;
-                    return gap > -0.3 * th && gap < 1.3 * th && Math.Abs(l.Height - th) < 0.6 * th
-                           && l.X + l.Width <= topBox.Right + 0.9 * th && l.X + l.Width > topBox.Left - 4 * th;
-                }).ToList();
-                if (!under.Any(x => Math.Abs(x.s.Line.X + x.s.Line.Width - topBox.Right) <= Math.Max(0.9 * th, 10))) continue;
-                int rx0 = under.Min(x => x.s.Line.X), ry0 = under.Min(x => x.s.Line.Y);
-                int rx1 = under.Max(x => x.s.Line.X + x.s.Line.Width), ry1 = under.Max(x => x.s.Line.Y + x.s.Line.Height);
-                var row = new Int32Rect(rx0, ry0, rx1 - rx0, ry1 - ry0);
-                var box = topBox;
-                box.Union(new Rect(row.X, row.Y, row.Width, row.Height));
-                box.Height += 0.45 * th;
+                var enc = new System.Windows.Media.Imaging.PngBitmapEncoder();
+                enc.Frames.Add(System.Windows.Media.Imaging.BitmapFrame.Create(System.Windows.Media.Imaging.BitmapSource.Create(
+                    pw, ph, 96, 96, System.Windows.Media.PixelFormats.Bgra32, null, p, pw * 4)));
+                using var fs = System.IO.File.Create(System.IO.Path.Combine(dump, $"pair-{areas[0].X}-{areas[0].Y}.png"));
+                enc.Save(fs);
+            }
+            using var bmp = SoftwareBitmap.CreateCopyFromBuffer(p.AsBuffer(), BitmapPixelFormat.Bgra8, pw, ph, BitmapAlphaMode.Premultiplied);
+            var res = await engine.RecognizeAsync(bmp);
+            return string.Join(" ", res.Lines.SelectMany(l => l.Words).Select(x => x.Text));
+        }
+        // A row cut out tightly, without the answer line under it.
+        Int32Rect Tight(Int32Rect l, double? floor)
+        {
+            int px0 = Math.Max(2, l.Height / 4), py = Math.Max(2, l.Height / 8);
+            int x0 = Math.Max(0, l.X - px0), y0 = Math.Max(0, l.Y - py);
+            int x1 = Math.Min(w, l.X + l.Width + px0), y1 = Math.Min(h, l.Y + l.Height + py);
+            if (floor != null) y1 = Math.Min(y1, (int)floor.Value - 1);
+            return new Int32Rect(x0, y0, x1 - x0, Math.Max(1, y1 - y0));
+        }
 
-                var crop = await Task.Run(() => TextLines.CropRect(px, w, h, row, (int)th, 30));
-                string read;
-                using (var bmp = SoftwareBitmap.CreateCopyFromBuffer(crop.Pixels.AsBuffer(), BitmapPixelFormat.Bgra8,
-                           crop.Width, crop.Height, BitmapAlphaMode.Premultiplied))
+        if (layout != null)
+        {
+            var strips = layout.Strips;
+            for (int bi = 0; bi < strips.Count; bi++)
+            {
+                var B = strips[bi].Line;
+                double bh = B.Height;
+                // A small operator to its left can be a line of its own ("×" is shorter than digits): include it.
+                foreach (var o in strips)
                 {
-                    var res = await engine.RecognizeAsync(bmp);
-                    read = string.Join(" ", res.Lines.SelectMany(l => l.Words).Select(x => x.Text));
+                    var l = o.Line;
+                    if (l.Equals(B) || l.X >= B.X || B.X - (l.X + l.Width) > 3 * bh || l.Height > bh) continue;
+                    double oc = l.Y + l.Height / 2.0;
+                    if (oc < B.Y || oc > B.Y + B.Height) continue;
+                    int nx = l.X, ny = Math.Min(l.Y, B.Y);
+                    B = new Int32Rect(nx, ny, B.X + B.Width - nx, Math.Max(l.Y + l.Height, B.Y + B.Height) - ny);
                 }
-                var det = ColumnMath.Make(topText, read, box);
-                string? latex = null;
-                if (det == null && math != null)
+                var bRect = new Rect(B.X, B.Y, B.Width, B.Height);
+                if (stacked.Any(d => d.Box.Contains(Center(bRect)))) continue;
+                // The answer line under it.
+                var rule = layout.Rules
+                    .Where(r => r.Top >= B.Y + 0.6 * bh && r.Top <= B.Y + B.Height + 0.9 * bh)
+                    .Where(r => r.Left <= B.X + 0.5 * bh && r.Right >= B.X + B.Width - 0.5 * bh && r.Width <= 6 * Math.Max(B.Width, bh))
+                    .OrderBy(r => r.Top).Cast<Rect?>().FirstOrDefault();
+                // The line above it.
+                int ai = -1;
+                for (int j = 0; j < strips.Count; j++)
                 {
-                    int pad = Math.Max(4, (int)(th / 3));
-                    int x0 = Math.Max(0, row.X - pad), y0 = Math.Max(0, row.Y - pad);
-                    int x1 = Math.Min(w, row.X + row.Width + pad), y1 = Math.Min(h, row.Y + row.Height + pad);
-                    latex = await Task.Run(() => math.Read(px, w * 4, x0, y0, x1 - x0, y1 - y0));
-                    if (latex != null) det = ColumnMath.Make(topText, LatexToText.Convert(latex) ?? latex, box);
+                    var A = strips[j].Line;
+                    if (j == bi || Math.Abs(A.Height - bh) > 0.5 * bh) continue;
+                    double gap = B.Y - (A.Y + A.Height);
+                    if (gap < -0.3 * bh || gap > 1.3 * bh) continue;
+                    bool aligned = rule != null
+                        ? A.X >= rule.Value.Left - 0.5 * bh && A.X + A.Width <= rule.Value.Right + 0.5 * bh
+                        : Math.Abs(A.X + A.Width - (B.X + B.Width)) <= Math.Max(0.9 * bh, 10);
+                    if (!aligned || A.X + A.Width <= B.X) continue;
+                    if (ai < 0 || A.Y > strips[ai].Line.Y) ai = j;
                 }
-                if (log) notes.Add($"row under {topText}: \"{read}\" / {latex ?? "-"} -> {det?.Key ?? "-"}");
+                if (ai < 0) continue;
+                var Aline = strips[ai].Line;
+                var aRect = new Rect(Aline.X, Aline.Y, Aline.Width, Aline.Height);
+                if (stacked.Any(d => d.Box.Contains(Center(aRect)))) continue;
+
+                string? top = ColumnMath.TopNumber(string.Join(" ", perStrip[ai].OrderBy(x => x.Box.X).Select(x => x.Text)));
+                if (top == null && rule == null) continue; // without an answer line, only for numbers that read cleanly
+                string? topLatex = null;
+                var box = aRect; box.Union(bRect);
+                if (rule != null) box.Union(new Rect(box.X, rule.Value.Top, box.Width, rule.Value.Height));
+                box.Height += 0.45 * bh;
+
+                // Both rows side by side on one line read far better than either alone ("40   x 7").
+                string pair = await ReadSideBySide(new[] { Tight(Aline, null), Tight(B, rule?.Top) }, (int)bh);
+                var pairDet = ColumnMath.FromPair(pair, top, box);
+                if (log) notes.Add($"column @{B.X},{B.Y}: side by side \"{pair}\" -> {pairDet?.Key ?? "-"}");
+                if (pairDet != null) { stacked.Add(pairDet); continue; }
+
+                // Still unread: tell the operator by its shape, and read just the two numbers side by side.
+                var split = TextLines.SplitOperator(px, w, h, Tight(B, rule?.Top));
+                if (split != null && rule != null)
+                {
+                    string nums = await ReadSideBySide(new[] { Tight(Aline, null), split.Value.Number }, (int)bh);
+                    var two = ColumnMath.TwoNumbers(nums);
+                    Detection? numDet = null;
+                    if (two != null && (top == null || two.Value.Top == top))
+                        numDet = ColumnMath.Make(two.Value.Top, split.Value.Op, two.Value.Bottom, box);
+                    if (log) notes.Add($"column @{B.X},{B.Y}: operator {split.Value.Op}, numbers \"{nums}\" -> {numDet?.Key ?? "-"}");
+                    if (numDet != null) { stacked.Add(numDet); continue; }
+
+                    // A lone digit often isn't read at all: join it onto the top number ("61" + "9" → "619").
+                    var aTight = Tight(Aline, null);
+                    int digits = TextLines.CountPieces(px, w, h, aTight);
+                    string joined = await ReadSideBySide(new[] { aTight, split.Value.Number }, (int)bh, 0.35);
+                    var parts = ColumnMath.Joined(joined, digits);
+                    if (parts != null && (top == null || parts.Value.Top == top))
+                        numDet = ColumnMath.Make(parts.Value.Top, split.Value.Op, parts.Value.Bottom, box);
+                    if (log) notes.Add($"column @{B.X},{B.Y}: joined \"{joined}\" ({digits} on top) -> {numDet?.Key ?? "-"}");
+                    if (numDet != null) { stacked.Add(numDet); continue; }
+                }
+
+                if (top == null) { topLatex = await ReadMath(Tight(Aline, null)); if (topLatex != null) top = ColumnMath.TopNumber(topLatex); }
+                if (top == null) { if (log) notes.Add($"column @{B.X},{B.Y}: top unread ({topLatex ?? "-"})"); continue; }
+                string first = string.Join(" ", perStrip[bi].OrderBy(x => x.Box.X).Select(x => x.Text));
+                var det = ColumnMath.Make(top, first, box);
+                string again = "", latex = "-";
+                if (det == null) { again = await ReadPlain(B, B.Height); det = ColumnMath.Make(top, again, box); }
+                if (det == null)
+                {
+                    var l = await ReadMath(Tight(B, rule?.Top));
+                    latex = l ?? "-";
+                    if (l != null) det = ColumnMath.Make(top, l, box);
+                }
+                if (log) notes.Add($"column @{B.X},{B.Y}: top {top} {(topLatex != null ? $"({topLatex}) " : "")}row \"{first}\" / \"{again}\" / {latex} rule={rule != null} -> {det?.Key ?? "-"}");
                 if (det != null) stacked.Add(det);
             }
-
+        }
         var stackedBoxes = stacked.Select(d => d.Box).ToList();
         bool InStacked(Rect r) => stackedBoxes.Any(b => b.Contains(Center(r)));
         if (log) foreach (var d in stacked) notes.Add($"column problem: {d.Key} {d.Box}");
@@ -173,6 +283,7 @@ public static class ScreenReader
                         return (wd.Text, new Rect(crop.Source.X + r.X / crop.Scale, crop.Source.Y + r.Y / crop.Scale,
                                                   r.Width / crop.Scale, r.Height / crop.Scale));
                     }).OrderBy(x => x.Item2.X).ToList();
+                    cw = FixWords(cw, layout);
                     var found = MathScanner.FromLine(cw);
                     if (log) notes.Add($"   retry h{height} pad{pad}: \"{string.Join(" ", cw.Select(x => x.Text))}\" -> {Describe(found)}");
                     if (found.Count == 0) continue;
@@ -213,7 +324,6 @@ public static class ScreenReader
                 }
 
             var allWords = perStrip.SelectMany(x => x).ToList();
-            int newReads = 0;
             foreach (var block in blocks.OrderByDescending(b => b.Structured).ThenBy(b => b.Box.Y))
             {
                 var area = new Rect(block.Box.X, block.Box.Y, block.Box.Width, block.Box.Height);
@@ -282,12 +392,52 @@ public static class ScreenReader
                 notes.Add($"cut off at the edge: {before - detections.Count} left out");
         }
 
+        // An empty box right after a problem ("18 ÷ 6 = □") is where its answer goes.
+        if (layout != null && layout.AnswerBoxes.Count > 0)
+            for (int i = 0; i < detections.Count; i++)
+            {
+                var d = detections[i];
+                if (d.Stacked || d.Solution.Kind != "Calculate" || d.Solution.Answers.Count == 0) continue;
+                var slot = layout.AnswerBoxes
+                    .Where(b => b.Left >= d.Box.Right - 4 && b.Left - d.Box.Right < 2.5 * Math.Max(d.Box.Height, 20))
+                    .Where(b => Math.Abs((b.Top + b.Bottom) / 2 - (d.Box.Top + d.Box.Bottom) / 2) < 0.5 * b.Height)
+                    .OrderBy(b => b.Left).Cast<Rect?>().FirstOrDefault();
+                if (slot == null) continue;
+                var box = d.Box; box.Union(slot.Value);
+                detections[i] = d with { Box = box, AnswerAt = slot };
+            }
+
         // The same problem seen twice (e.g. repeated on screen) is kept once per place.
         var unique = detections.GroupBy(d => (d.Key, (int)(d.Box.Y / 20))).Select(g => g.First()).ToList();
         return new Result(unique, layout, notes);
     }
 
     private static Point Center(Rect r) => new(r.X + r.Width / 2, r.Y + r.Height / 2);
+
+    /// <summary>Corrects plain text reading with what the shapes show: words inside an answer box are
+    /// dropped (an empty box reads as "0" or "D"), and a "+" where a "÷" is drawn becomes "÷".</summary>
+    private static List<(string Text, Rect Box)> FixWords(List<(string Text, Rect Box)> words, TextLines.Layout? layout)
+    {
+        if (layout == null || (layout.AnswerBoxes.Count == 0 && layout.DivideSigns.Count == 0)) return words;
+        var result = new List<(string Text, Rect Box)>();
+        foreach (var (text, box) in words)
+        {
+            var c = Center(box);
+            if (layout.AnswerBoxes.Any(b => { var r = b; r.Inflate(4, 4); return r.Contains(c); })) continue;
+            var t = text;
+            var probe = box; probe.Inflate(box.Height * 0.2, box.Height * 0.3);
+            int signs = layout.DivideSigns.Count(s => probe.Contains(Center(s)));
+            for (int k = 0; k < signs; k++)
+            {
+                int at = t.IndexOfAny(new[] { '+', '-', '−', '–', ':', 't', '•' });
+                if (at < 0) break;
+                t = t[..at] + "÷" + t[(at + 1)..];
+            }
+            if (signs > 0 && !t.Contains('÷') && t.All(ch => !char.IsDigit(ch))) t = "÷"; // read as something else
+            result.Add((t, box));
+        }
+        return result;
+    }
 
     /// <summary>How much of <paramref name="r"/> lies inside <paramref name="a"/> (0..1).</summary>
     private static double Overlap(Rect a, Rect r)

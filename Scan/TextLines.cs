@@ -23,6 +23,15 @@ public static class TextLines
 
     public sealed record Layout(byte[] Pixels, int Width, int Height, List<Strip> Strips)
     {
+        /// <summary>The picture the lines were cut from (answer boxes painted out).</summary>
+        public byte[]? Source { get; init; }
+        /// <summary>Empty boxes to write an answer in ("18 ÷ 6 = □").</summary>
+        public List<Rect> AnswerBoxes { get; init; } = new();
+        /// <summary>Division signs (÷), which plain text reading often takes for "+".</summary>
+        public List<Rect> DivideSigns { get; init; } = new();
+        /// <summary>Short horizontal rules (answer lines under column problems, fraction bars).</summary>
+        public List<Rect> Rules { get; init; } = new();
+
         /// <summary>Maps a box in the stacked image back to screen-capture pixels.</summary>
         public Rect ToSource(Rect r, out int strip)
         {
@@ -44,6 +53,10 @@ public static class TextLines
     {
         var bars = new List<Box>();
         var glyphs = FindGlyphs(px, w, h, bars);
+        RemoveDottedLines(glyphs);
+        var answerBoxes = FindAnswerBoxes(px, w, h, glyphs);
+        if (answerBoxes.Count > 0) px = Blank(px, w, h, answerBoxes); // so the box isn't read as "0" or "1"
+        var divides = FindDivideSigns(px, w, h, glyphs);
         blocks = FindBlocks(glyphs, bars);
         var lines = GroupLines(new List<Box>(glyphs));
         // A line of one shape is kept only if it's shaped like a character (a lone "4" in a column sum),
@@ -51,6 +64,7 @@ public static class TextLines
         lines.RemoveAll(l => l.Count < 2 && !(l.Height >= 10 && l.Height <= 160 && (l.X1 - l.X0) >= 0.15 * l.Height && (l.X1 - l.X0) <= 1.2 * l.Height)
                              || l.Height < 8 || l.Height > 300);
         if (lines.Count == 0) return null;
+        static Rect R(Box b) => new(b.X0, b.Y0, b.W, b.H);
         lines.Sort((a, b) => a.Y0 != b.Y0 ? a.Y0.CompareTo(b.Y0) : a.X0.CompareTo(b.X0));
         if (lines.Count > MaxStrips) lines.RemoveRange(MaxStrips, lines.Count - MaxStrips);
 
@@ -102,7 +116,13 @@ public static class TextLines
                 Buffer.BlockCopy(p, y * bmp.PixelWidth * 4, outPx, ((strip.Top + y) * W + Margin) * 4, bmp.PixelWidth * 4);
         }
         for (int i = 3; i < outPx.Length; i += 4) outPx[i] = 255;
-        return new Layout(outPx, W, H, parts.Select(p => p.Strip).ToList());
+        return new Layout(outPx, W, H, parts.Select(p => p.Strip).ToList())
+        {
+            Source = px,
+            AnswerBoxes = answerBoxes.Select(R).ToList(),
+            DivideSigns = divides.Select(R).ToList(),
+            Rules = bars.Concat(glyphs.Where(g => g.W >= 6 * g.H && g.W >= 20)).Select(R).ToList(),
+        };
     }
 
     /// <summary>
@@ -210,6 +230,261 @@ public static class TextLines
         return boxes;
     }
 
+    /// <summary>Removes dotted and dashed lines (worksheet borders, separators): five or more small or thin
+    /// shapes lined up in a row or column, close together.</summary>
+    private static void RemoveDottedLines(List<Box> glyphs)
+    {
+        static bool Mark(Box b) => Math.Max(b.W, b.H) <= 16 || b.W >= 4 * b.H || b.H >= 4 * b.W;
+        var marks = glyphs.Where(Mark).ToList();
+        var remove = new HashSet<Box>();
+        foreach (bool vertical in new[] { true, false })
+        {
+            // Sort along the line, and chain marks whose centres line up across it.
+            var sorted = marks.OrderBy(b => vertical ? b.X0 + b.X1 : b.Y0 + b.Y1).ToList();
+            var used = new HashSet<Box>();
+            foreach (var seed in sorted)
+            {
+                if (used.Contains(seed)) continue;
+                double c = vertical ? (seed.X0 + seed.X1) / 2.0 : (seed.Y0 + seed.Y1) / 2.0;
+                var row = sorted.Where(b => Math.Abs((vertical ? (b.X0 + b.X1) / 2.0 : (b.Y0 + b.Y1) / 2.0) - c) <= 4)
+                                .OrderBy(b => vertical ? b.Y0 : b.X0).ToList();
+                foreach (var b in row) used.Add(b);
+                var chain = new List<Box>();
+                for (int i = 0; i <= row.Count; i++)
+                {
+                    if (i < row.Count && chain.Count > 0)
+                    {
+                        var p = chain[^1]; var b = row[i];
+                        int gap = vertical ? b.Y0 - p.Y1 : b.X0 - p.X1;
+                        int size = Math.Max(12, vertical ? Math.Max(p.H, b.H) : Math.Max(p.W, b.W));
+                        if (gap <= 2 * size) { chain.Add(b); continue; }
+                    }
+                    if (chain.Count >= 5) foreach (var x in chain) remove.Add(x);
+                    chain.Clear();
+                    if (i < row.Count) chain.Add(row[i]);
+                }
+            }
+        }
+        glyphs.RemoveAll(remove.Contains);
+    }
+
+    /// <summary>Empty rectangles about the size of the text: boxes for an answer. Taken out of the glyphs
+    /// so they aren't read as "0" or "D".</summary>
+    private static List<Box> FindAnswerBoxes(byte[] px, int w, int h, List<Box> glyphs)
+    {
+        byte L(int x, int y) { int i = (y * w + x) * 4; return (byte)((px[i + 2] * 299 + px[i + 1] * 587 + px[i] * 114) / 1000); }
+        var found = new List<Box>();
+        foreach (var b in glyphs)
+        {
+            if (b.W < 18 || b.H < 18 || b.W > 400 || b.H > 300 || b.W > 4 * b.H || b.H > 2.5 * b.W) continue;
+            // Inside: plain, one colour.
+            int ix0 = b.X0 + Math.Max(4, b.W / 6), ix1 = b.X1 - Math.Max(4, b.W / 6);
+            int iy0 = b.Y0 + Math.Max(4, b.H / 6), iy1 = b.Y1 - Math.Max(4, b.H / 6);
+            if (ix1 - ix0 < 6 || iy1 - iy0 < 6) continue;
+            int lo = 255, hi = 0;
+            for (int y = iy0; y < iy1; y += 2)
+                for (int x = ix0; x < ix1; x += 2) { int v = L(x, y); if (v < lo) lo = v; if (v > hi) hi = v; }
+            if (hi - lo > 30) continue;
+            int bg = (lo + hi) / 2;
+            // Its sides: a line all the way along each one (a "0" or "O" has no corners or straight sides).
+            bool Side(bool horizontal, int fixedPos, int from, int to)
+            {
+                int hit = 0, n = 0;
+                for (int t = from; t < to; t += 2)
+                {
+                    n++;
+                    for (int d = -1; d <= 4; d++)
+                    {
+                        int x = horizontal ? t : fixedPos + (fixedPos < (b.X0 + b.X1) / 2 ? d : -d);
+                        int y = horizontal ? fixedPos + (fixedPos < (b.Y0 + b.Y1) / 2 ? d : -d) : t;
+                        if (x < 0 || y < 0 || x >= w || y >= h) continue;
+                        if (Math.Abs(L(x, y) - bg) > 60) { hit++; break; }
+                    }
+                }
+                return n > 0 && hit >= 0.9 * n;
+            }
+            if (Side(true, b.Y0, b.X0 + 2, b.X1 - 2) && Side(true, b.Y1 - 2, b.X0 + 2, b.X1 - 2) &&
+                Side(false, b.X0, b.Y0 + 2, b.Y1 - 2) && Side(false, b.X1 - 2, b.Y0 + 2, b.Y1 - 2))
+                found.Add(b);
+        }
+        glyphs.RemoveAll(found.Contains);
+        return found;
+    }
+
+    /// <summary>Puts several areas side by side on one line (e.g. the rows of a column problem, which read
+    /// badly on their own), scaled so text <paramref name="textHeight"/> px tall becomes <paramref name="target"/> px.</summary>
+    public static (byte[] Pixels, int Width, int Height) SideBySide(byte[] px, int w, int h, IList<Int32Rect> areas, int textHeight, int target,
+                                                                  double gapFactor = 1.2)
+    {
+        double s = Math.Clamp((double)target / Math.Max(1, textHeight), 0.1, 4);
+        int margin = target, gap = (int)(target * gapFactor);
+        var parts = new List<(byte[] P, int W, int H)>();
+        foreach (var a in areas)
+        {
+            var crop = new byte[a.Width * a.Height * 4];
+            for (int y = 0; y < a.Height; y++) Buffer.BlockCopy(px, ((a.Y + y) * w + a.X) * 4, crop, y * a.Width * 4, a.Width * 4);
+            BitmapSource bmp = BitmapSource.Create(a.Width, a.Height, 96, 96, PixelFormats.Bgra32, null, crop, a.Width * 4);
+            bmp = new TransformedBitmap(bmp, new ScaleTransform(s, s));
+            var p = new byte[bmp.PixelWidth * bmp.PixelHeight * 4];
+            bmp.CopyPixels(p, bmp.PixelWidth * 4, 0);
+            parts.Add((p, bmp.PixelWidth, bmp.PixelHeight));
+        }
+        int W = margin * 2 + parts.Sum(p => p.W) + gap * (parts.Count - 1), H = margin * 2 + parts.Max(p => p.H);
+        var o = new byte[W * H * 4];
+        int bi = (areas[0].Y * w + areas[0].X) * 4; // background: the corner of the first area
+        for (int i = 0; i < o.Length; i += 4) { o[i] = px[bi]; o[i + 1] = px[bi + 1]; o[i + 2] = px[bi + 2]; o[i + 3] = 255; }
+        int x0 = margin;
+        foreach (var (p, pw, ph) in parts)
+        {
+            int y0 = margin + (H - 2 * margin - ph) / 2;
+            for (int y = 0; y < ph; y++) Buffer.BlockCopy(p, y * pw * 4, o, ((y0 + y) * W + x0) * 4, pw * 4);
+            x0 += pw + gap;
+        }
+        for (int i = 3; i < o.Length; i += 4) o[i] = 255;
+        return (o, W, H);
+    }
+
+    /// <summary>How many separate characters (runs of columns with ink) an area holds.</summary>
+    public static int CountPieces(byte[] px, int w, int h, Int32Rect r)
+    {
+        byte L(int x, int y) { int i = (y * w + x) * 4; return (byte)((px[i + 2] * 299 + px[i + 1] * 587 + px[i] * 114) / 1000); }
+        int bg = L(r.X, r.Y), n = 0;
+        bool prev = false;
+        for (int x = r.X; x < r.X + r.Width; x++)
+        {
+            bool ink = false;
+            for (int y = r.Y; y < r.Y + r.Height && !ink; y++) ink = Math.Abs(L(x, y) - bg) > 70;
+            if (ink && !prev) n++;
+            prev = ink;
+        }
+        return n;
+    }
+
+    /// <summary>Splits the operator off the front of a row ("× 6", "+ 21"), recognising it by its shape:
+    /// "×" crosses corner to corner, "+" has a stroke straight down the middle, "−" is a flat bar.
+    /// Returns the operator and the area of the number after it, or null.</summary>
+    public static (char Op, Int32Rect Number)? SplitOperator(byte[] px, int w, int h, Int32Rect row)
+    {
+        if (row.Width < 6 || row.Height < 6) return null;
+        byte L(int x, int y) { int i = (y * w + x) * 4; return (byte)((px[i + 2] * 299 + px[i + 1] * 587 + px[i] * 114) / 1000); }
+        int bg = L(row.X, row.Y);
+        bool Ink(int x, int y) => Math.Abs(L(x, y) - bg) > 70;
+        int X1 = row.X + row.Width, Y1 = row.Y + row.Height;
+        var col = new bool[row.Width];
+        int iy0 = Y1, iy1 = row.Y;
+        for (int x = row.X; x < X1; x++)
+            for (int y = row.Y; y < Y1; y++)
+                if (Ink(x, y)) { col[x - row.X] = true; iy0 = Math.Min(iy0, y); iy1 = Math.Max(iy1, y); }
+        int inkH = iy1 - iy0 + 1;
+        if (inkH < 6) return null;
+        // Pieces: runs of columns with ink.
+        var pieces = new List<(int From, int To)>();
+        for (int x = 0; x < col.Length; x++)
+        {
+            if (!col[x]) continue;
+            int s = x; while (x < col.Length && col[x]) x++;
+            pieces.Add((row.X + s, row.X + x));
+        }
+        if (pieces.Count < 2) return null;
+        var (ox0, ox1) = pieces[0];
+        int oy0 = Y1, oy1 = row.Y;
+        for (int x = ox0; x < ox1; x++) for (int y = row.Y; y < Y1; y++) if (Ink(x, y)) { oy0 = Math.Min(oy0, y); oy1 = Math.Max(oy1, y); }
+        int W = ox1 - ox0, H = oy1 - oy0 + 1;
+        if (H > 0.8 * inkH || W > 1.5 * inkH) return null; // a digit, not an operator
+        if (pieces[1].From - ox1 < 1) return null;
+
+        char op;
+        int cx = (ox0 + ox1) / 2, cy = (oy0 + oy1) / 2;
+        int down = 0; for (int y = oy0; y <= oy1; y++) if (Ink(cx, y) || Ink(Math.Max(ox0, cx - 1), y) || Ink(Math.Min(ox1 - 1, cx + 1), y)) down++;
+        int across = 0; for (int x = ox0; x < ox1; x++) if (Ink(x, cy) || Ink(x, cy - 1) || Ink(x, cy + 1)) across++;
+        bool Corner(int x0, int y0)
+        {
+            int qw = Math.Max(2, W / 4), qh = Math.Max(2, H / 4);
+            for (int y = y0; y < y0 + qh; y++) for (int x = x0; x < x0 + qw; x++) if (x < ox1 && y <= oy1 && Ink(x, y)) return true;
+            return false;
+        }
+        int qx = ox1 - Math.Max(2, W / 4), qy = oy1 + 1 - Math.Max(2, H / 4);
+        bool corners = Corner(ox0, oy0) && Corner(qx, oy0) && Corner(ox0, qy) && Corner(qx, qy);
+        if (H <= 0.35 * W && W >= 4) op = '-';
+        else if (down >= 0.8 * H && across >= 0.8 * W && !corners) op = '+';
+        else if (corners && down < 0.8 * H) op = '×';
+        else return null;
+        int nx0 = pieces[1].From;
+        int nx1 = pieces[^1].To;
+        return (op, new Int32Rect(nx0, row.Y, nx1 - nx0, row.Height));
+    }
+
+    /// <summary>A copy of the picture with the given areas painted in the colour just inside them.</summary>
+    private static byte[] Blank(byte[] px, int w, int h, List<Box> areas)
+    {
+        var o = (byte[])px.Clone();
+        foreach (var a in areas)
+        {
+            int si = ((a.Y0 + a.H / 2) * w + a.X0 + a.W / 2) * 4;
+            for (int y = Math.Max(0, a.Y0 - 2); y < Math.Min(h, a.Y1 + 2); y++)
+                for (int x = Math.Max(0, a.X0 - 2); x < Math.Min(w, a.X1 + 2); x++)
+                {
+                    int i = (y * w + x) * 4;
+                    o[i] = px[si]; o[i + 1] = px[si + 1]; o[i + 2] = px[si + 2]; o[i + 3] = 255;
+                }
+        }
+        return o;
+    }
+
+    /// <summary>"÷": a short bar with a dot centred above and below it. Found from the pixels: straight
+    /// down the middle there are three marks (dot, bar, dot), where a "+" has one long stroke.</summary>
+    private static List<Box> FindDivideSigns(byte[] px, int w, int h, List<Box> glyphs)
+    {
+        byte L(int x, int y) { int i = (y * w + x) * 4; return (byte)((px[i + 2] * 299 + px[i + 1] * 587 + px[i] * 114) / 1000); }
+        var found = new List<Box>();
+        foreach (var g in glyphs)
+        {
+            if (g.W < 7 || g.W > 120) continue;
+            Box r;
+            if (g.W >= 2.5 * g.H) // the bar alone (its dots are separate shapes): look above and below it
+            {
+                int cy = (g.Y0 + g.Y1) / 2, reach = (int)(0.7 * g.W);
+                r = new Box(g.X0, Math.Max(0, cy - reach), g.X1, Math.Min(h, cy + reach + 1));
+            }
+            else if (g.H >= 0.6 * g.W && g.H <= 1.6 * g.W) r = g;
+            else continue;
+            if (found.Any(f => f.X0 < r.X1 && r.X0 < f.X1 && f.Y0 < r.Y1 && r.Y0 < f.Y1)) continue;
+
+            int bg = L(Math.Max(0, r.X0 - 1), Math.Max(0, r.Y0 - 1));
+            bool Ink(int x, int y) => x >= 0 && y >= 0 && x < w && y < h && Math.Abs(L(x, y) - bg) > 70;
+            int cx = (r.X0 + r.X1) / 2;
+            // Marks down the middle.
+            var runs = new List<(int From, int To)>();
+            int? open = null;
+            for (int y = r.Y0; y <= r.Y1; y++)
+            {
+                bool ink = y < r.Y1 && (Ink(cx - 1, y) || Ink(cx, y) || Ink(cx + 1, y));
+                if (ink && open == null) open = y;
+                if (!ink && open != null) { runs.Add((open.Value, y)); open = null; }
+            }
+            if (runs.Count != 3) continue;
+            int H = r.Y1 - r.Y0;
+            var (top, mid, bot) = (runs[0], runs[1], runs[2]);
+            if (top.To - top.From > 0.4 * H || bot.To - bot.From > 0.4 * H || mid.To - mid.From > 0.3 * H) continue;
+            // Clear rows between the marks, all the way across (a "6" or "8" joins up at the side).
+            bool Clear(int y0, int y1)
+            {
+                for (int y = y0; y < y1; y++)
+                    for (int x = r.X0; x < r.X1; x++) if (Ink(x, y)) return false;
+                return true;
+            }
+            if (!Clear(top.To, mid.From) || !Clear(mid.To, bot.From)) continue;
+            // The bar: across most of the width, at the middle mark's height.
+            int my = (mid.From + mid.To) / 2, across = 0;
+            for (int x = r.X0; x < r.X1; x++) if (Ink(x, my)) across++;
+            if (across < 0.6 * (r.X1 - r.X0)) continue;
+            // The dots: narrower than the bar.
+            int DotWidth(int y) { int n = 0; for (int x = r.X0; x < r.X1; x++) if (Ink(x, y)) n++; return n; }
+            if (DotWidth((top.From + top.To) / 2) > 0.7 * across || DotWidth((bot.From + bot.To) / 2) > 0.7 * across) continue;
+            found.Add(new Box(r.X0, top.From, r.X1, bot.To));
+        }
+        return found;
+    }
     // ---------- blocks: shapes close together in any direction ----------
 
     private static List<Block> FindBlocks(List<Box> glyphs, List<Box> bars)

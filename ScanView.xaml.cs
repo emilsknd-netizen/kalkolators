@@ -223,15 +223,27 @@ public partial class ScanView : UserControl
 
             // The answer, in red, to the right of the box (or below it if there's no room). A column
             // problem gets just the number, under its answer line, where it would be written.
+            // A problem with an empty answer box ("18 ÷ 6 = □") gets its answer written in the box.
+            Rect? slot = d.AnswerAt is Rect at ? ToView(at) : null;
             double lineH = (r.Height - 16) / 2.45;
-            double size = d.Stacked ? Math.Clamp(lineH * 1.05, 14, 80) : Math.Clamp(r.Height * 0.62, 16, 90);
-            var shown = d.Stacked && d.Solution.Answers.Count > 0 ? d.Solution.Answers[0].Math : d.Overlay;
+            double size = slot is Rect s0 ? Math.Clamp(s0.Height * 0.6, 12, 90)
+                        : d.Stacked ? Math.Clamp(lineH * 1.05, 14, 80) : Math.Clamp(r.Height * 0.62, 16, 90);
+            var shown = (d.Stacked || slot != null) && d.Solution.Answers.Count > 0 ? d.Solution.Answers[0].Math : d.Overlay;
             var answer = MathRenderer.Render(shown, size, Red);
             answer.IsHitTestVisible = false;
             answer.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             var sz = answer.DesiredSize;
+            if (slot is Rect s1 && sz.Width > s1.Width * 0.85 && sz.Width > 0)
+            {
+                // Too wide for the box: smaller.
+                answer = MathRenderer.Render(shown, size * s1.Width * 0.85 / sz.Width, Red);
+                answer.IsHitTestVisible = false;
+                answer.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
+                sz = answer.DesiredSize;
+            }
             double ax = r.Right + 12, ay = r.Y + (r.Height - sz.Height) / 2;
-            if (d.Stacked) { ax = r.Right - 10 - sz.Width; ay = r.Bottom + 2; }
+            if (slot is Rect s2) { ax = s2.X + (s2.Width - sz.Width) / 2; ay = s2.Y + (s2.Height - sz.Height) / 2; }
+            else if (d.Stacked) { ax = r.Right - 10 - sz.Width; ay = r.Bottom + 2; }
             else if (ax + sz.Width > ScanArea.ActualWidth) { ax = r.X; ay = r.Bottom + 4; }
             Canvas.SetLeft(answer, ax);
             Canvas.SetTop(answer, ay);

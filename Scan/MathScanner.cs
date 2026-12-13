@@ -7,7 +7,9 @@ namespace Kalkolators.Scan;
 
 /// <summary>A math problem found on screen. <see cref="Box"/> is in captured-image pixels.</summary>
 /// <param name="Stacked">Written in a column (numbers stacked over an answer line): the answer goes underneath.</param>
-public sealed record Detection(string Key, System.Windows.Rect Box, Solution Solution, Node Overlay, bool Stacked = false);
+/// <param name="AnswerAt">An empty box drawn for the answer ("18 ÷ 6 = □"): the answer goes in it.</param>
+public sealed record Detection(string Key, System.Windows.Rect Box, Solution Solution, Node Overlay, bool Stacked = false,
+                               System.Windows.Rect? AnswerAt = null);
 
 /// <summary>Finds solvable math in OCR output and solves it.</summary>
 public static class MathScanner
@@ -20,6 +22,8 @@ public static class MathScanner
         text = text.Trim().TrimStart('=').Trim();
         while (text.EndsWith('=')) text = text[..^1].TrimEnd();
         if (!text.Any(char.IsDigit)) return null;
+        // Something to work out: an operation, a root, a power or a fraction ("x7" alone is a misreading).
+        if (!Regex.IsMatch(text, @"[+\-−*×/÷=^√²³]|\d\s*\(")) return null;
         Solution sol;
         try { sol = Solver.Solve(text); }
         catch { return null; }
@@ -80,8 +84,9 @@ public static class MathScanner
         if (s.Any(char.IsDigit))
         {
             // Letters OCR often confuses with digits, when they sit among digits.
-            s = new string(s.Select(c => c switch { 'O' or 'o' => '0', 'l' or 'I' or '|' => '1', _ => c }).ToArray());
+            s = new string(s.Select(c => c switch { 'O' or 'o' => '0', 'l' or 'I' or '|' => '1', 'q' => '9', _ => c }).ToArray());
         }
+        else if (s is "q" or "g") s = "9"; // a "9" with a straight tail, between an operator and "="
         return s.Length > 0 && s.All(c => Allowed.Contains(c)) ? s : null;
     }
 

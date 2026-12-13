@@ -71,17 +71,59 @@ public static class ColumnMath
         return found;
     }
 
-    /// <summary>Numbers not yet part of a found problem (their row below may still need reading).</summary>
-    public static List<(string Text, Rect Box)> LooseNumbers(IEnumerable<List<(string Text, Rect Box)>> lines, List<Detection> found) =>
-        JoinOperators(lines.SelectMany(Split).ToList())
-            .Where(g => NumberOnly.IsMatch(g.Text) && !found.Any(d => d.Box.IntersectsWith(g.Box)))
-            .Select(g => (g.Text, g.Box)).ToList();
+    /// <summary>The number in a row read on its own ("30", "1 000", "4l"), or null. <paramref name="lenient"/>:
+    /// the row is known to hold a number (it's in a column problem), so letters alone may stand for digits.</summary>
+    public static string? TopNumber(string row, bool lenient = false)
+    {
+        var t = Plain(row).Trim();
+        if (lenient) t = new string(t.Select(c => c switch { 'H' or 'h' or 'Y' or 'y' or 'u' => '4', _ => c }).ToArray());
+        t = FixDigits(t, lenient);
+        return NumberOnly.IsMatch(t) ? Digits(t) : null;
+    }
 
-    /// <summary>A column problem from a number and the separately read row under it ("×4", "+ 17").</summary>
+    /// <summary>Two numbers read side by side: the top row and the number of the row under it.</summary>
+    public static (string Top, string Bottom)? TwoNumbers(string text)
+    {
+        var parts = Plain(text).Trim().Split(' ', StringSplitOptions.RemoveEmptyEntries);
+        if (parts.Length != 2) return null;
+        var a = TopNumber(parts[0], true); var b = TopNumber(parts[1], true);
+        return a == null || b == null ? null : (a, b);
+    }
+
+    /// <summary>Two numbers read joined up ("618" for 61 over 8): split after <paramref name="topDigits"/> characters.</summary>
+    public static (string Top, string Bottom)? Joined(string text, int topDigits)
+    {
+        var t = Plain(text).Replace(" ", "");
+        if (topDigits < 1 || t.Length <= topDigits) return null;
+        var a = TopNumber(t[..topDigits], true); var b = TopNumber(t[topDigits..], true);
+        return a == null || b == null ? null : (a, b);
+    }
+
+    /// <summary>A column problem from its numbers and operator.</summary>
+    public static Detection? Make(string top, char op, string bottom, Rect box)
+    {
+        string o = op switch { '×' => "*", '÷' => "/", '+' => "+", _ => "-" };
+        var det = MathScanner.FromMath($"{top} {o} {bottom}", box);
+        return det == null ? null : det with { Stacked = true };
+    }
+
+    /// <summary>A column problem from both rows read side by side ("40 x 7", "40 x7"). The top number,
+    /// if it was already read cleanly, has to agree.</summary>
+    public static Detection? FromPair(string text, string? knownTop, Rect box)
+    {
+        var m = Regex.Match(Plain(text).Trim(), @"^(\S+(?: \S+)?)\s+([+\-−–—×xX*÷/:]\s*\S+)$");
+        if (!m.Success) m = Regex.Match(Plain(text).Trim(), @"^(\S+)\s*([+\-−–—×xX*÷/:]\s*\S+)$");
+        if (!m.Success) return null;
+        var top = TopNumber(m.Groups[1].Value);
+        if (top == null || (knownTop != null && top != knownTop)) return null;
+        return Make(top, m.Groups[2].Value, box);
+    }
+
+    /// <summary>A column problem from the top number and the separately read row under it ("×4", "+ 17").</summary>
     public static Detection? Make(string top, string bottomRow, Rect box)
     {
-        var b = FixDigits(bottomRow.Replace("\\times", "×").Replace("\\div", "÷").Trim());
-        b = Regex.Replace(b, @"^([+\-−–—×xX*÷/:])\s*", "$1 ");
+        var b = Regex.Replace(Plain(bottomRow).Trim(), @"^([+\-−–—×xX*÷/:])\s*", "$1 ");
+        b = FixDigits(b);
         var m = OpNumber.Match(b);
         if (!m.Success) return null;
         string op = m.Groups[1].Value switch
@@ -107,13 +149,31 @@ public static class ColumnMath
 
     private static string Digits(string s) => s.Replace(" ", "");
 
-    /// <summary>Letters read in place of digits inside a number ("1 ooo" → "1 000", "l5" → "15").</summary>
-    private static string FixDigits(string s)
+    /// <summary>Letters read in place of digits inside a number ("1 ooo" → "1 000", "l5" → "15", "x q" → "x 9").
+    /// A number on its own needs at least one real digit; after an operator, a single look-alike will do.</summary>
+    private static string FixDigits(string s, bool lenient = false)
     {
-        var m = Regex.Match(s, @"^([+\-−–—×xX*÷/:]\s*)?([\doOlI ]+)$");
-        if (!m.Success || !m.Groups[2].Value.Any(char.IsDigit)) return s;
-        var num = m.Groups[2].Value.Replace('o', '0').Replace('O', '0').Replace('l', '1').Replace('I', '1');
+        var m = Regex.Match(s, @"^([+\-−–—×xX*÷/:]\s*)?([\doOlI|!qgSB ]+)$");
+        if (!m.Success) return s;
+        bool op = m.Groups[1].Success && m.Groups[1].Value.Length > 0;
+        if (!op && !lenient && !m.Groups[2].Value.Any(char.IsDigit)) return s;
+        var num = new string(m.Groups[2].Value.Select(c => c switch
+        {
+            'o' or 'O' => '0', 'l' or 'I' or '|' or '!' => '1', 'q' or 'g' => '9', 'S' => '5', 'B' => '8', _ => c,
+        }).ToArray());
         return m.Groups[1].Value + num;
+    }
+
+    /// <summary>The math reader's LaTeX as plain characters: "\underline{\times8}" → "×8".</summary>
+    private static string Plain(string s)
+    {
+        if (!s.Contains('\\') && !s.Contains('{')) return s;
+        s = Regex.Replace(s, @"\\(times|cdot|ast|propto|otimes)(?![a-zA-Z])", "×");
+        s = Regex.Replace(s, @"\\div(?![a-zA-Z])", "÷");
+        s = Regex.Replace(s, @"\\(pm|mp)(?![a-zA-Z])", "+");
+        s = Regex.Replace(s, @"\\[a-zA-Z]+", "");
+        s = Regex.Replace(s, @"[{}^_~\\,;:\s]", "");
+        return s;
     }
 
     private static readonly Regex LoneOp = new(@"^[+\-−–—×xX*÷/:]$");

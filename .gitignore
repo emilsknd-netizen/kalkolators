@@ -1,0 +1,10 @@
+# Build output
+bin/
+obj/
+publish/
+*.user
+.vs/
+
+# Math-reader model files (~170 MB) - get them with download-models.ps1
+Models/*.onnx
+Models/tokenizer.json

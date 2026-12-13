@@ -1,0 +1,49 @@
+<UserControl x:Class="Kalkolators.ScanView"
+             xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
+             xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml">
+    <Grid>
+        <Grid.ColumnDefinitions>
+            <ColumnDefinition Width="440"/>
+            <ColumnDefinition Width="*"/>
+        </Grid.ColumnDefinitions>
+
+        <!-- Left: solution of the selected problem (top padding leaves room for the menu header) -->
+        <Border Background="{DynamicResource WindowBg}">
+            <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled"
+                          Margin="0,52,0,0" Focusable="False">
+                <StackPanel x:Name="SidePanel" Margin="12,4,10,12"/>
+            </ScrollViewer>
+        </Border>
+
+        <!-- Right: see-through scan area. Nothing here is painted, so the desktop shows through. -->
+        <Grid x:Name="ScanArea" Grid.Column="1">
+            <Canvas x:Name="Overlay"/>
+
+            <!-- Accent frame marking the scan area -->
+            <Border BorderBrush="{DynamicResource AccentFrame}" BorderThickness="2" IsHitTestVisible="False"/>
+            <Path Stroke="{DynamicResource AccentBrush}" StrokeThickness="4" IsHitTestVisible="False" Margin="1"
+                  HorizontalAlignment="Left" VerticalAlignment="Top" Data="M0,26 V0 H26"/>
+            <Path Stroke="{DynamicResource AccentBrush}" StrokeThickness="4" IsHitTestVisible="False" Margin="1"
+                  HorizontalAlignment="Right" VerticalAlignment="Top" Data="M0,0 H26 V26"/>
+            <Path Stroke="{DynamicResource AccentBrush}" StrokeThickness="4" IsHitTestVisible="False" Margin="1"
+                  HorizontalAlignment="Left" VerticalAlignment="Bottom" Data="M0,0 V26 H26"/>
+            <Path Stroke="{DynamicResource AccentBrush}" StrokeThickness="4" IsHitTestVisible="False" Margin="1"
+                  HorizontalAlignment="Right" VerticalAlignment="Bottom" Data="M0,26 H26 V0"/>
+
+            <!-- Status pill -->
+            <Border HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,16"
+                    Background="{DynamicResource PillBg}" CornerRadius="18" Padding="6">
+                <StackPanel Orientation="Horizontal">
+                    <Ellipse x:Name="StatusDot" Width="9" Height="9" Fill="{DynamicResource GoodBrush}" Margin="10,0,8,0"
+                             VerticalAlignment="Center"/>
+                    <TextBlock x:Name="StatusText" Text="Starting…" Foreground="{DynamicResource TextBrush}" FontSize="14"
+                               FontFamily="Segoe UI" VerticalAlignment="Center" Margin="0,0,12,0"/>
+                    <Button x:Name="PauseButton" Style="{StaticResource OpBtn}" Height="30" Margin="0"
+                            Click="Pause_Click">
+                        <TextBlock x:Name="PauseText" Text="Pause" FontSize="13" Margin="14,0"/>
+                    </Button>
+                </StackPanel>
+            </Border>
+        </Grid>
+    </Grid>
+</UserControl>

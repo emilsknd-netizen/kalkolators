@@ -78,6 +78,7 @@ public partial class MainWindow : Window
         ApplyMode(_mode, resize: true);
         // Capture exclusion needs the window handle, which exists only once the window is shown.
         SourceInitialized += (_, _) => SetCaptureExclusion(_mode == Mode.Scan);
+        Theme.Changed += () => SetCaptureExclusion(_mode == Mode.Scan); // the "show in screenshots" setting
     }
 
     private UserControl View(Mode m)
@@ -252,9 +253,10 @@ public partial class MainWindow : Window
     {
         var hwnd = new WindowInteropHelper(this).Handle;
         if (hwnd == IntPtr.Zero) { CaptureExcluded = false; return; }
-        // KALKOLATORS_SHOW_IN_CAPTURE=1 keeps the window visible in screenshots and screen
+        // The Settings switch (or KALKOLATORS_SHOW_IN_CAPTURE=1) keeps the window visible in screenshots and screen
         // sharing while scanning (the overlay is then briefly hidden during each capture).
-        bool wanted = on && Environment.GetEnvironmentVariable("KALKOLATORS_SHOW_IN_CAPTURE") != "1";
+        bool wanted = on && !Theme.Settings.ShowInCapture
+                         && Environment.GetEnvironmentVariable("KALKOLATORS_SHOW_IN_CAPTURE") != "1";
         CaptureExcluded = SetWindowDisplayAffinity(hwnd, wanted ? WDA_EXCLUDEFROMCAPTURE : WDA_NONE) && wanted;
     }
 

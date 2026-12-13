@@ -28,6 +28,16 @@ public partial class SettingsView : UserControl
         BuildThemes();
         BuildAccents();
         BuildScanColors();
+        _updating = true;
+        CaptureSwitch.IsChecked = Theme.Settings.ShowInCapture;
+        _updating = false;
+    }
+
+    private void CaptureSwitch_Changed(object sender, RoutedEventArgs e)
+    {
+        if (_updating) return;
+        bool on = CaptureSwitch.IsChecked == true;
+        if (on != Theme.Settings.ShowInCapture) Theme.Update(s => s.ShowInCapture = on);
     }
 
     // ================= theme =================

@@ -48,6 +48,38 @@
                 </Setter.Value>
             </Setter>
         </Style>
+        <!-- On/off switch -->
+        <Style x:Key="Switch" TargetType="CheckBox">
+            <Setter Property="Cursor" Value="Hand"/>
+            <Setter Property="Foreground" Value="{DynamicResource TextBrush}"/>
+            <Setter Property="FontFamily" Value="Segoe UI"/>
+            <Setter Property="FontSize" Value="14"/>
+            <Setter Property="Template">
+                <Setter.Value>
+                    <ControlTemplate TargetType="CheckBox">
+                        <StackPanel Orientation="Horizontal" Background="Transparent">
+                            <Border x:Name="Track" Width="44" Height="22" CornerRadius="11" BorderThickness="1.5"
+                                    BorderBrush="{DynamicResource TextDim}" Background="Transparent" VerticalAlignment="Center">
+                                <Ellipse x:Name="Knob" Width="12" Height="12" Fill="{DynamicResource TextSoft}"
+                                         HorizontalAlignment="Left" Margin="4,0"/>
+                            </Border>
+                            <ContentPresenter Margin="12,0,0,0" VerticalAlignment="Center"/>
+                        </StackPanel>
+                        <ControlTemplate.Triggers>
+                            <Trigger Property="IsChecked" Value="True">
+                                <Setter TargetName="Track" Property="Background" Value="{DynamicResource AccentBrush}"/>
+                                <Setter TargetName="Track" Property="BorderBrush" Value="{DynamicResource AccentBrush}"/>
+                                <Setter TargetName="Knob" Property="Fill" Value="{DynamicResource AccentText}"/>
+                                <Setter TargetName="Knob" Property="HorizontalAlignment" Value="Right"/>
+                            </Trigger>
+                            <Trigger Property="IsMouseOver" Value="True">
+                                <Setter TargetName="Track" Property="Opacity" Value="0.85"/>
+                            </Trigger>
+                        </ControlTemplate.Triggers>
+                    </ControlTemplate>
+                </Setter.Value>
+            </Setter>
+        </Style>
     </UserControl.Resources>
 
     <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
@@ -93,6 +125,18 @@
                     <TextBlock Style="{StaticResource SectionNote}"
                                Text="The colour of the boxes and answers drawn over problems in Scan mode. Pick one that stands out from what you usually scan."/>
                     <WrapPanel x:Name="ScanPanel"/>
+                </StackPanel>
+            </Border>
+
+            <!-- Screenshots -->
+            <Border Style="{StaticResource SectionCard}">
+                <StackPanel>
+                    <TextBlock Text="Screenshots and screen sharing" Style="{StaticResource SectionTitle}"/>
+                    <TextBlock Style="{StaticResource SectionNote}"
+                               Text="In Scan mode the window is normally left out of screenshots and screen sharing, so it doesn't read its own answers. Turn this on to keep it visible. The red overlay then hides for a split second each time the screen is read, which can cause a slight flicker."/>
+                    <CheckBox x:Name="CaptureSwitch" Style="{StaticResource Switch}"
+                              Content="Show Kalkolators in screenshots while scanning"
+                              Checked="CaptureSwitch_Changed" Unchecked="CaptureSwitch_Changed"/>
                 </StackPanel>
             </Border>
 

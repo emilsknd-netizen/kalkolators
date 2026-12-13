@@ -2,12 +2,13 @@
 
 <img src="Assets/logo.png" width="72" align="right" alt="Kalkolators icon">
 
-A Windows calculator app with five modes in a slide-out side menu:
+A Windows calculator app with these modes in a slide-out side menu:
 
 - **Solver**: type a problem with the math keyboard and get the answer, step-by-step explanations and a graph. It handles arithmetic, fractions, exact square roots (`√13·(12+7√13) = 91 + 12√13`), linear and quadratic equations, and more.
 - **Standard**: a classic calculator that shows functions such as `√`, `x²` and `%` right in the display.
 - **Graphing**: plot several `y = f(x)` functions. Drag to move, scroll to zoom, and hover over a curve to read its values.
-- **Scan**: the right side of the window is see-through. Move it over math anywhere on screen, and problems get a highlight box with the answer drawn next to them in real time.
+- **Scan**: the right side of the window is see-through. Move it over math anywhere on screen, and problems get a highlight box with the answer drawn next to them in real time. You can also paste an image (Ctrl+V) or drop an image file to scan a picture or screenshot.
+- **Converters**: the same set as Windows Calculator: currency (daily European Central Bank rates), volume, length, weight and mass, temperature, energy, area, speed, time, power, data, pressure and angle.
 - **Settings**: choose a theme (Dark, Light, Black, Midnight or the Windows setting), an accent colour and the Scan highlight colour.
 
 Built with C# and WPF on .NET 10.
@@ -35,7 +36,9 @@ If you skip step 1, the app still builds and works. Scan mode then uses only Win
 
 Useful options:
 
-- `Kalkolators.exe --mode scan` starts in a given mode (`solver`, `standard`, `graphing`, `scan`, `settings`).
+- `Kalkolators.exe --mode scan` starts in a given mode (`solver`, `standard`, `graphing`, `scan`, `settings`) or converter (`currency`, `length`, `weight-and-mass`, …).
+- `Kalkolators.exe --image picture.png` opens a picture in Scan mode.
+- Currency rates come from the free [Frankfurter](https://frankfurter.dev) service and are saved in `%AppData%\Kalkolators\rates.json`, so Currency also works offline.
 - Settings are saved in `%AppData%\Kalkolators\settings.json`.
 
 ## Project layout
@@ -48,6 +51,7 @@ Useful options:
 | `GraphingView.*`, `PlotControl.*` | Graphing |
 | `ScanView.*`, `Scan/` | Scan mode: screen capture, text recognition, math reading |
 | `Engine/` | Parser, exact arithmetic and the step-by-step solver |
+| `ConverterView.*`, `Converters.cs` | Unit and currency converters |
 | `SettingsView.*`, `Theme.cs` | Settings page and the theme colours |
 
 ## Credits

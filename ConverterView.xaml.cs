@@ -27,6 +27,22 @@ public partial class ConverterView : UserControl
     {
         InitializeComponent();
         UpdateActiveLook();
+
+        // Right-click a value to copy it (a left click picks which value you type into).
+        foreach (var (area, text, from) in new[] { (FromArea, FromText, true), (ToArea, ToText, false) })
+        {
+            Copy.Attach(area, () => Copy.Clean(text.Text), click: false);
+            Copy.AddMenuItem(area, "Copy with unit", () => $"{Copy.Clean(text.Text)} {(from ? From : To).Abbr}");
+            area.ToolTip = "Click to type here · right-click to copy · Ctrl+C copies the result";
+        }
+        Copy.Attach(AlsoText, () => Copy.Clean(AlsoText.Text));
+    }
+
+    /// <summary>Ctrl+C: the converted value (the one not being typed).</summary>
+    private void CopyResult()
+    {
+        var (text, area) = _editingFrom ? (ToText, ToArea) : (FromText, FromArea);
+        Copy.ToClipboard(Copy.Clean(text.Text), area);
     }
 
     public string CategoryName => _cat.Name;
@@ -131,6 +147,7 @@ public partial class ConverterView : UserControl
     public bool HandleKey(Key key)
     {
         if (FromUnit.IsDropDownOpen || ToUnit.IsDropDownOpen) return false; // keys belong to the open list
+        if (key == Key.C && Keyboard.Modifiers == ModifierKeys.Control) { CopyResult(); return true; }
         switch (key)
         {
             case Key.Back: Press("BACK"); return true;

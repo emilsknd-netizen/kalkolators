@@ -1,4 +1,4 @@
-﻿using System.Globalization;
+using System.Globalization;
 using System.Windows;
 using System.Windows.Controls;
 using System.Windows.Input;
@@ -26,6 +26,18 @@ public partial class StandardView : UserControl
     {
         InitializeComponent();
         Refresh();
+        Copy.Attach(DisplayText, CurrentValue);
+        Copy.AddMenuItem(DisplayText, "Copy expression", () => _afterResult ? null : Copy.Clean(DisplayText.Text));
+        Copy.Attach(PreviewText, () => PreviewText.Text.Length == 0 ? null : Copy.Clean(PreviewText.Text.TrimStart('=', ' ')));
+        Copy.Attach(HistoryText, () => HistoryText.Text.Length == 0 ? null : Copy.Clean(HistoryText.Text));
+    }
+
+    /// <summary>What Ctrl+C or a click on the display copies: the result, or the live preview's value.</summary>
+    private string? CurrentValue()
+    {
+        var preview = PreviewText.Text.Trim();
+        if (!_afterResult && preview.StartsWith("=")) return Copy.Clean(preview.TrimStart('=', ' '));
+        return Copy.Clean(DisplayText.Text);
     }
 
     // ---------- input ----------
@@ -60,6 +72,11 @@ public partial class StandardView : UserControl
     /// <summary>Special keys, forwarded by the main window. Returns true if used.</summary>
     public bool HandleKey(Key key)
     {
+        if (key == Key.C && Keyboard.Modifiers == ModifierKeys.Control)
+        {
+            if (CurrentValue() is { } v) Copy.ToClipboard(v, DisplayText);
+            return true;
+        }
         string? cmd = key switch
         {
             Key.Enter => "=",

@@ -35,7 +35,9 @@ public static class SolutionCards
     {
         var main = new StackPanel();
         main.Children.Add(Label(sol.Kind.ToUpperInvariant(), 13, Accent, FontWeights.Bold, new Thickness(0, 0, 0, 10)));
-        main.Children.Add(Fit(MathRenderer.Render(sol.Problem, compact ? 22 : 24, TextSoft)));
+        var problem = Fit(MathRenderer.Render(sol.Problem, compact ? 22 : 24, TextSoft));
+        Copy.Attach(problem, () => Copy.MathText(sol.Problem));
+        main.Children.Add(problem);
         main.Children.Add(new Rectangle { Height = 1, Fill = Divider, Margin = new Thickness(0, 16, 0, 14) });
 
         double size = sol.Answers.Count > 2 || compact ? 28 : 36;
@@ -54,13 +56,30 @@ public static class SolutionCards
                 math = row;
             }
             math.Margin = new Thickness(0, 4, 0, 0);
-            main.Children.Add(Fit(math));
+            var fitted = Fit(math);
+            string answerText = (a.Prefix != null ? a.Prefix + " " : "") + Copy.MathText(a.Math);
+            string? decimalText = DecimalOf(a.Detail);
+            Copy.Attach(fitted, () => answerText, decimalText == null ? null : () => decimalText);
+            main.Children.Add(fitted);
             if (a.Detail != null)
-                main.Children.Add(Label(a.Detail, 16, TextDim, FontWeights.Normal, new Thickness(2, 2, 0, 8)));
+            {
+                var detail = Label(a.Detail, 16, TextDim, FontWeights.Normal, new Thickness(2, 2, 0, 8));
+                string detailText = decimalText ?? Copy.Clean(a.Detail.TrimStart('=', ' '));
+                Copy.Attach(detail, () => detailText);
+                main.Children.Add(detail);
+            }
         }
         if (sol.Note != null)
             main.Children.Add(Label(sol.Note, 15, TextDim, FontWeights.Normal, new Thickness(2, 10, 0, 0)));
         return Card(main, compact);
+    }
+
+    /// <summary>The decimal in a detail line such as "≈ 1.236"; null if it isn't one.</summary>
+    private static string? DecimalOf(string? detail)
+    {
+        if (detail == null) return null;
+        var m = System.Text.RegularExpressions.Regex.Match(detail.Trim(), @"^≈\s*(.+)$");
+        return m.Success ? Copy.Clean(m.Groups[1].Value) : null;
     }
 
     private static Border StepsCard(List<Step> steps, bool compact)
@@ -123,7 +142,10 @@ public static class SolutionCards
             {
                 var math = MathRenderer.Render(s.Math, compact ? 22 : 24, TextMain);
                 math.Margin = new Thickness(0, 10, 0, 0);
-                content.Children.Add(Fit(math));
+                var fitted = Fit(math);
+                var stepMath = s.Math;
+                Copy.Attach(fitted, () => Copy.MathText(stepMath));
+                content.Children.Add(fitted);
             }
             Grid.SetColumn(content, 1);
             row.Children.Add(content);

@@ -209,9 +209,13 @@ public partial class ScanView : UserControl
             {
                 Width = r.Width, Height = r.Height, BorderBrush = Red, CornerRadius = new CornerRadius(3),
                 BorderThickness = new Thickness(selected ? 4 : 2.5), Opacity = selected ? 1 : 0.75,
-                Background = HitFill, Cursor = Cursors.Hand, ToolTip = "Show how to solve this"
+                Background = HitFill, Cursor = Cursors.Hand,
+                ToolTip = "Click to see how it's solved · right-click to copy"
             };
             string key = d.Key;
+            var det = d;
+            Copy.Attach(box, () => AnswerText(det), click: false, copyLabel: "Copy answer");
+            Copy.AddMenuItem(box, "Copy problem", () => Copy.MathText(det.Solution.Problem));
             box.MouseLeftButtonDown += (_, e) => { _selectedKey = key; Render(); e.Handled = true; };
             Canvas.SetLeft(box, r.X);
             Canvas.SetTop(box, r.Y);
@@ -241,6 +245,13 @@ public partial class ScanView : UserControl
             foreach (var card in SolutionCards.Build(det.Solution, compact: true)) SidePanel.Children.Add(card);
             _shownKey = _selectedKey;
         }
+    }
+
+    /// <summary>The red answer as text, e.g. "42" or "x = 2", for copying.</summary>
+    private static string AnswerText(Detection d)
+    {
+        var s = Copy.MathText(d.Overlay).Trim();
+        return s.StartsWith("= ") ? s[2..] : s;
     }
 
     /// <summary>Maps a detection box (pixels of what was read) to a spot on the overlay.</summary>

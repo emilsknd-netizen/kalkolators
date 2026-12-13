@@ -33,13 +33,23 @@
                 </StackPanel>
             </Border>
 
-            <!-- Keyboard tabs -->
-            <StackPanel Grid.Row="1" Orientation="Horizontal" Margin="0,12,0,6">
-                <RadioButton x:Name="TabBasic" Style="{StaticResource TabPill}" GroupName="Keys"
-                             Content="123" IsChecked="True" Click="Tab_Click"/>
-                <RadioButton x:Name="TabFunctions" Style="{StaticResource TabPill}" GroupName="Keys"
-                             Content="f(x)" Click="Tab_Click" Margin="6,0,0,0"/>
-            </StackPanel>
+            <!-- Keyboard tabs, and the history button -->
+            <Grid Grid.Row="1" Margin="0,12,0,6">
+                <StackPanel Orientation="Horizontal">
+                    <RadioButton x:Name="TabBasic" Style="{StaticResource TabPill}" GroupName="Keys"
+                                 Content="123" IsChecked="True" Click="Tab_Click"/>
+                    <RadioButton x:Name="TabFunctions" Style="{StaticResource TabPill}" GroupName="Keys"
+                                 Content="f(x)" Click="Tab_Click" Margin="6,0,0,0"/>
+                </StackPanel>
+                <Button x:Name="HistoryButton" Style="{StaticResource OpBtn}" HorizontalAlignment="Right" Height="34"
+                        Margin="0,0,3,0" Click="History_Click" ToolTip="Problems you solved before (Ctrl+H)">
+                    <StackPanel Orientation="Horizontal" Margin="12,0">
+                        <TextBlock Text="&#xE81C;" FontFamily="Segoe Fluent Icons, Segoe MDL2 Assets" FontSize="15"
+                                   VerticalAlignment="Center" Margin="0,1,8,0"/>
+                        <TextBlock Text="History" FontSize="14" VerticalAlignment="Center"/>
+                    </StackPanel>
+                </Button>
+            </Grid>
 
             <Grid x:Name="KeyGrid" Grid.Row="2"/>
 

@@ -48,7 +48,6 @@ public partial class SolverView : UserControl
         "2(x − 1) = x + 4", "x² = 18", "x² + 2x − 4 = 0", "(x + 2)(x − 3)", "x³ − 6x² + 11x − 6 = 0", "sin(x) = 0.5",
     };
 
-    private readonly List<string> _recent = new();
     private Action _redrawResults = () => { }; // rebuilds the right side, e.g. after a theme change
 
     public SolverView()
@@ -132,6 +131,7 @@ public partial class SolverView : UserControl
     private void Input_PreviewKeyDown(object sender, KeyEventArgs e)
     {
         if (e.Key == Key.Enter) { Solve(); e.Handled = true; }
+        else if (e.Key == Key.H && Keyboard.Modifiers == ModifierKeys.Control) { ShowHistory(); e.Handled = true; }
     }
 
     private void UpdatePreview()
@@ -167,10 +167,9 @@ public partial class SolverView : UserControl
         if (text.Length == 0) return;
         try
         {
-            ShowSolution(Solver.Solve(text));
-            _recent.Remove(text);
-            _recent.Insert(0, text);
-            if (_recent.Count > 8) _recent.RemoveAt(8);
+            var sol = Solver.Solve(text);
+            ShowSolution(sol);
+            SolverHistory.Add(text, AnswerText(sol));
         }
         catch (Exception ex) when (ex is MathError or FormatException)
         {
@@ -209,10 +208,20 @@ public partial class SolverView : UserControl
         sp.Children.Add(Label("Type a problem with the keyboard and press Solve. You'll get the answer, " +
                               "a step-by-step explanation and a graph.", 16, TextDim, FontWeights.Normal, new Thickness(0, 0, 0, 26)));
 
-        if (_recent.Count > 0)
+        if (SolverHistory.Items.Count > 0)
         {
-            sp.Children.Add(Label("RECENT", 13, TextDim, FontWeights.Bold, new Thickness(2, 0, 0, 8)));
-            sp.Children.Add(ChipPanel(_recent));
+            var head = new DockPanel { Margin = new Thickness(2, 0, 0, 8) };
+            var all = new Button
+            {
+                Style = (Style)FindResource("OpBtn"), Height = 28,
+                Content = new TextBlock { Text = "See all", FontSize = 13, Margin = new Thickness(12, 0, 12, 0) },
+            };
+            all.Click += (_, _) => ShowHistory();
+            DockPanel.SetDock(all, Dock.Right);
+            head.Children.Add(all);
+            head.Children.Add(Label("RECENT", 13, TextDim, FontWeights.Bold, new Thickness(0, 6, 0, 0)));
+            sp.Children.Add(head);
+            sp.Children.Add(ChipPanel(SolverHistory.Items.Take(8).Select(h => h.Problem)));
             sp.Children.Add(new Border { Height = 18 });
         }
         sp.Children.Add(Label("TRY AN EXAMPLE", 13, TextDim, FontWeights.Bold, new Thickness(2, 0, 0, 8)));
@@ -238,6 +247,126 @@ public partial class SolverView : UserControl
             wrap.Children.Add(chip);
         }
         return wrap;
+    }
+
+    // ================= history =================
+
+    private void History_Click(object sender, RoutedEventArgs e) => ShowHistory();
+
+    /// <summary>The answers as one line of plain text, e.g. "x₁ = 2, x₂ = 3".</summary>
+    private static string AnswerText(Solution sol) =>
+        string.Join(", ", sol.Answers.Select(a => (a.Prefix ?? "") + Copy.MathText(a.Math)));
+
+    private void ShowHistory()
+    {
+        _redrawResults = ShowHistory;
+        ResultsPanel.Children.Clear();
+        var items = SolverHistory.Items;
+
+        var head = new DockPanel { Margin = new Thickness(4, 0, 0, 12) };
+        if (items.Count > 0)
+        {
+            var clear = new Button
+            {
+                Style = (Style)FindResource("OpBtn"), Height = 34, Foreground = ErrorBrush,
+                VerticalAlignment = VerticalAlignment.Center,
+                Content = new TextBlock { Text = "Clear history", FontSize = 14, Margin = new Thickness(14, 0, 14, 0) },
+            };
+            clear.Click += (_, _) =>
+            {
+                if (MessageBox.Show(Window.GetWindow(this), "Remove all problems from the history?", "Clear history",
+                                    MessageBoxButton.YesNo, MessageBoxImage.Question) != MessageBoxResult.Yes) return;
+                SolverHistory.Clear();
+                ShowHistory();
+            };
+            DockPanel.SetDock(clear, Dock.Right);
+            head.Children.Add(clear);
+        }
+        var title = new StackPanel();
+        title.Children.Add(Label("History", 28, TextMain, FontWeights.SemiBold, default));
+        title.Children.Add(Label(items.Count == 0 ? "Nothing here yet" : items.Count == 1 ? "1 problem" : $"{items.Count} problems",
+                                 14, TextDim, FontWeights.Normal, new Thickness(0, 2, 0, 0)));
+        head.Children.Add(title);
+        ResultsPanel.Children.Add(head);
+
+        if (items.Count == 0)
+        {
+            ResultsPanel.Children.Add(Card(Label("Problems you solve show up here, with their answers. " +
+                                                 "Click one to see its solution again.", 16, TextDim, FontWeights.Normal, default)));
+            return;
+        }
+
+        string? lastDay = null;
+        foreach (var entry in items.ToList())
+        {
+            string day = DayLabel(entry.When);
+            if (day != lastDay)
+            {
+                ResultsPanel.Children.Add(Label(day.ToUpperInvariant(), 13, TextDim, FontWeights.Bold,
+                                                new Thickness(6, lastDay == null ? 0 : 12, 0, 6)));
+                lastDay = day;
+            }
+            ResultsPanel.Children.Add(HistoryRow(entry));
+        }
+    }
+
+    private static string DayLabel(DateTime when)
+    {
+        var d = when.Date;
+        if (d == DateTime.Today) return "Today";
+        if (d == DateTime.Today.AddDays(-1)) return "Yesterday";
+        return d.Year == DateTime.Today.Year ? d.ToString("d MMMM") : d.ToString("d MMMM yyyy");
+    }
+
+    private FrameworkElement HistoryRow(SolverHistory.Entry entry)
+    {
+        FrameworkElement problem;
+        try { problem = MathRenderer.Render(Ast.Parse(entry.Problem), 22, TextMain); }
+        catch { problem = Label(entry.Problem, 18, TextMain, FontWeights.Normal, default); }
+
+        var text = new StackPanel { VerticalAlignment = VerticalAlignment.Center };
+        text.Children.Add(new Viewbox
+        {
+            Child = problem, StretchDirection = StretchDirection.DownOnly, HorizontalAlignment = HorizontalAlignment.Left, MaxHeight = 60
+        });
+        if (entry.Answer.Length > 0)
+            text.Children.Add(new TextBlock
+            {
+                Text = entry.Answer.Contains('=') ? entry.Answer : "= " + entry.Answer,
+                FontSize = 16, FontFamily = Font, Foreground = Accent, Margin = new Thickness(0, 6, 0, 0),
+                TextTrimming = TextTrimming.CharacterEllipsis,
+            });
+
+        var time = Label(entry.When.ToString("t"), 13, TextDim, FontWeights.Normal, new Thickness(12, 0, 8, 0));
+        time.VerticalAlignment = VerticalAlignment.Center;
+        var remove = new Button
+        {
+            Style = (Style)FindResource("OpBtn"), Width = 34, Height = 34, ToolTip = "Remove from history",
+            VerticalAlignment = VerticalAlignment.Center,
+            Content = new TextBlock { Text = "", FontFamily = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets"), FontSize = 12 },
+        };
+        remove.Click += (_, e) => { SolverHistory.Remove(entry); ShowHistory(); e.Handled = true; };
+
+        var row = new DockPanel();
+        DockPanel.SetDock(remove, Dock.Right);
+        DockPanel.SetDock(time, Dock.Right);
+        row.Children.Add(remove);
+        row.Children.Add(time);
+        row.Children.Add(text);
+
+        // Inner border lights up on hover, over the card colour.
+        var inner = new Border { Background = Brushes.Transparent, CornerRadius = new CornerRadius(12), Padding = new Thickness(18, 12, 10, 12), Child = row };
+        var card = new Border
+        {
+            Background = CardBg, CornerRadius = new CornerRadius(12), Margin = new Thickness(0, 0, 0, 8), Child = inner,
+            Cursor = Cursors.Hand, ToolTip = "Click to see the solution again · right-click to copy",
+        };
+        card.MouseEnter += (_, _) => inner.Background = Theme.B("HoverBg");
+        card.MouseLeave += (_, _) => inner.Background = Brushes.Transparent;
+        card.MouseLeftButtonUp += (_, _) => SolveExample(entry.Problem);
+        Copy.Attach(card, () => entry.Problem, click: false, copyLabel: "Copy problem");
+        if (entry.Answer.Length > 0) Copy.AddMenuItem(card, "Copy answer", () => entry.Answer);
+        return card;
     }
 
     private void ShowError(string message)

@@ -158,7 +158,7 @@ public static class LatexToText
             if (Functions.Contains(name)) return name;
             switch (name)
             {
-                case "cdot": case "times": case "ast": return "*";
+                case "cdot": case "times": case "ast": case "propto": case "otimes": return "*"; // (∝ is a misread ×)
                 case "div": return "/";
                 case "pm": return "±";
                 case "pi": return "π";

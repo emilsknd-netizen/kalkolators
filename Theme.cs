@@ -19,6 +19,8 @@ public sealed class AppSettings
     public bool ShowInCapture { get; set; } = true;
     /// <summary>Keep the window on top of other windows (Scan mode always is).</summary>
     public bool Pinned { get; set; }
+    /// <summary>Keep the window on top in Scan mode (on by default: clicking the page behind would cover it).</summary>
+    public bool ScanPinned { get; set; } = true;
 }
 
 /// <summary>
@@ -184,6 +186,8 @@ public static class Theme
         s.Accent = DefaultAccent;
         s.ScanColor = DefaultScan;
         s.ShowInCapture = true;
+        s.Pinned = false;
+        s.ScanPinned = true;
     });
 
     /// <summary>

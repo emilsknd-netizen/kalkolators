@@ -236,7 +236,7 @@ public partial class MainWindow : Window
         else ContentBackdrop.SetResourceReference(Border.BackgroundProperty, "WindowBg");
         Grid.SetRow(ModeHost, scan ? 1 : 2);
         Grid.SetRowSpan(ModeHost, scan ? 2 : 1);
-        Topmost = scan || Theme.Settings.Pinned;
+        Topmost = scan ? Theme.Settings.ScanPinned : Theme.Settings.Pinned;
         UpdatePin();
         SetCaptureExclusion(scan);
 
@@ -252,9 +252,10 @@ public partial class MainWindow : Window
 
     private void Pin_Click(object sender, RoutedEventArgs e)
     {
-        if (_mode == Mode.Scan) return; // always on top while scanning
-        Theme.Update(s => s.Pinned = !s.Pinned);
-        Topmost = Theme.Settings.Pinned;
+        // Scan mode has its own setting: it starts pinned, as clicks there go through to the page behind.
+        if (_mode == Mode.Scan) Theme.Update(s => s.ScanPinned = !s.ScanPinned);
+        else Theme.Update(s => s.Pinned = !s.Pinned);
+        Topmost = _mode == Mode.Scan ? Theme.Settings.ScanPinned : Theme.Settings.Pinned;
         UpdatePin();
     }
 
@@ -262,7 +263,7 @@ public partial class MainWindow : Window
     private void UpdatePin()
     {
         bool scan = _mode == Mode.Scan;
-        bool on = scan || Theme.Settings.Pinned;
+        bool on = scan ? Theme.Settings.ScanPinned : Theme.Settings.Pinned;
         if (on)
         {
             PinButton.SetResourceReference(ForegroundProperty, "AccentBrush");
@@ -273,8 +274,9 @@ public partial class MainWindow : Window
             PinButton.ClearValue(ForegroundProperty);
             PinButton.ClearValue(BackgroundProperty);
         }
-        PinButton.ToolTip = scan ? "Scan mode always stays on top"
-                          : on ? "On top of other windows — click to unpin" : "Keep on top of other windows";
+        PinButton.ToolTip = on ? "On top of other windows — click to unpin"
+                          : scan ? "Keep on top (unpinned, clicking the page behind will cover this window)"
+                          : "Keep on top of other windows";
     }
 
     private void SetCaptureExclusion(bool on)

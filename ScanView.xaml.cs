@@ -228,7 +228,8 @@ public partial class ScanView : UserControl
             double lineH = (r.Height - 16) / 2.45;
             double size = slot is Rect s0 ? Math.Clamp(s0.Height * 0.6, 12, 90)
                         : d.Stacked ? Math.Clamp(lineH * 1.05, 14, 80) : Math.Clamp(r.Height * 0.62, 16, 90);
-            var shown = (d.Stacked || slot != null) && d.Solution.Answers.Count > 0 ? d.Solution.Answers[0].Math : d.Overlay;
+            var shown = slot != null && d.Overlay is not Kalkolators.Engine.Eq ? d.Overlay
+                      : (d.Stacked || slot != null) && d.Solution.Answers.Count > 0 ? d.Solution.Answers[0].Math : d.Overlay;
             var answer = MathRenderer.Render(shown, size, Red);
             answer.IsHitTestVisible = false;
             answer.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));

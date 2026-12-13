@@ -65,7 +65,7 @@ public static class MathScanner
     }
 
     /// <summary>Maps OCR look-alikes to math symbols; null if the word isn't math.</summary>
-    private static string? Normalize(string word)
+    internal static string? Normalize(string word)
     {
         var sb = new StringBuilder(word.Length);
         foreach (char ch in word)
@@ -96,7 +96,8 @@ public static class MathScanner
         string text = string.Join(" ", run.Select(r => r.Text)).Trim();
         text = text.TrimStart('=').Trim();
         // "1 + 3 =" asks for the answer. A trailing "-" is almost always a misread "=".
-        while (text.EndsWith('=') || text.EndsWith('-')) text = text[..^1].TrimEnd();
+        // A trailing ":" (read as "/") is a misread "=" too: nothing ends in a division sign.
+        while (text.EndsWith('=') || text.EndsWith('-') || text.EndsWith('/')) text = text[..^1].TrimEnd();
 
         if (!text.Any(char.IsDigit) || !Regex.IsMatch(text, @"[+\-*/^=√²³]")) return false;
         if (LooksLikeDateOrTime(run)) return false;

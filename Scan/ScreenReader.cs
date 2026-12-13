@@ -95,6 +95,47 @@ public static class ScreenReader
             notes.Add("divide signs: " + string.Join("  ", layout.DivideSigns.Select(b => $"[{b.X},{b.Y} {b.Width}x{b.Height}]")));
         }
 
+        // Rows with empty answer boxes ("15 + 8 = 15 + 5 + □ = □ + 3 = □"): each box gets the number that
+        // makes its part of the row equal to the rest. Their words aren't read again below.
+        var chained = new List<Detection>();
+        var claimed = new List<Rect>();
+        if (layout != null && layout.AnswerBoxes.Count > 0)
+        {
+            var done = new HashSet<Rect>();
+            foreach (var seed in layout.AnswerBoxes.OrderBy(b => b.X))
+            {
+                if (done.Contains(seed)) continue;
+                bool InBand(Rect r) { double c = r.Y + r.Height / 2; return c >= seed.Top && c <= seed.Bottom; }
+                var tokens = new List<(string Text, Rect Box)>();
+                for (int i = 0; i < perStrip.Length; i++)
+                {
+                    var l = layout.Strips[i].Line;
+                    if (InBand(new Rect(l.X, l.Y, l.Width, l.Height))) tokens.AddRange(perStrip[i]);
+                }
+                // Signs no word covers (a lone "=" between two boxes isn't read at all).
+                foreach (var (op, r) in layout.Operators)
+                    if (InBand(r) && !tokens.Any(t => { var b = t.Box; b.Inflate(2, 2); return b.Contains(Center(r)); }))
+                        tokens.Add((op.ToString(), r));
+                tokens.AddRange(layout.AnswerBoxes.Where(InBand).Select(b => (BoxChain.Slot, b)));
+                // The part of the row around this box: no wide gaps.
+                tokens = tokens.OrderBy(t => t.Box.X).ToList();
+                int si = tokens.FindIndex(t => t.Box == seed);
+                double maxGap = 2.5 * seed.Height;
+                int a = si, z = si;
+                while (a > 0 && tokens[a].Box.X - tokens[a - 1].Box.Right < maxGap) a--;
+                while (z < tokens.Count - 1 && tokens[z + 1].Box.X - tokens[z].Box.Right < maxGap) z++;
+                var group = tokens.GetRange(a, z - a + 1);
+                foreach (var t in group) if (t.Text == BoxChain.Slot) done.Add(t.Box);
+                var found = BoxChain.Solve(group);
+                if (log) notes.Add($"box row: \"{string.Join(" ", group.Select(t => t.Text))}\" -> {Describe(found)}");
+                if (found.Count == 0) continue;
+                chained.AddRange(found);
+                var area = group[0].Box;
+                foreach (var t in group) area.Union(t.Box);
+                claimed.Add(area);
+            }
+        }
+
         // Column problems first (numbers stacked over an answer line); their lines aren't read again below.
         var stacked = ColumnMath.Find(perStrip);
 
@@ -243,7 +284,7 @@ public static class ScreenReader
                 if (det != null) stacked.Add(det);
             }
         }
-        var stackedBoxes = stacked.Select(d => d.Box).ToList();
+        var stackedBoxes = stacked.Select(d => d.Box).Concat(claimed).ToList();
         bool InStacked(Rect r) => stackedBoxes.Any(b => b.Contains(Center(r)));
         if (log) foreach (var d in stacked) notes.Add($"column problem: {d.Key} {d.Box}");
 
@@ -264,7 +305,8 @@ public static class ScreenReader
             if (log) notes.Add($"line {i} @{strip.Line.X},{strip.Line.Y} h{strip.LineHeight}: \"{string.Join(" ", words.Select(x => x.Text))}\" -> {Describe(best)}");
 
             // Pass 2: retry short lines that look unread or only partly solved.
-            if (retries < MaxRetryLines && NeedsRetry(strip, words, best))
+            // (A picture is read once, so it can take more re-reads than live scanning several times a second.)
+            if (retries < (maxNewMathReads > MaxNewMathReads ? 60 : MaxRetryLines) && NeedsRetry(strip, words, best))
             {
                 retries++;
                 // Each re-read votes; the reading seen most often wins (a longer misreading such as
@@ -373,6 +415,7 @@ public static class ScreenReader
         }
 
         detections.AddRange(stacked);
+        detections.AddRange(chained);
 
         if (cutAtEdges)
         {
@@ -397,7 +440,7 @@ public static class ScreenReader
             for (int i = 0; i < detections.Count; i++)
             {
                 var d = detections[i];
-                if (d.Stacked || d.Solution.Kind != "Calculate" || d.Solution.Answers.Count == 0) continue;
+                if (d.Stacked || d.AnswerAt != null || d.Solution.Kind != "Calculate" || d.Solution.Answers.Count == 0) continue;
                 var slot = layout.AnswerBoxes
                     .Where(b => b.Left >= d.Box.Right - 4 && b.Left - d.Box.Right < 2.5 * Math.Max(d.Box.Height, 20))
                     .Where(b => Math.Abs((b.Top + b.Bottom) / 2 - (d.Box.Top + d.Box.Bottom) / 2) < 0.5 * b.Height)
@@ -418,7 +461,7 @@ public static class ScreenReader
     /// dropped (an empty box reads as "0" or "D"), and a "+" where a "÷" is drawn becomes "÷".</summary>
     private static List<(string Text, Rect Box)> FixWords(List<(string Text, Rect Box)> words, TextLines.Layout? layout)
     {
-        if (layout == null || (layout.AnswerBoxes.Count == 0 && layout.DivideSigns.Count == 0)) return words;
+        if (layout == null || (layout.AnswerBoxes.Count == 0 && layout.Operators.Count == 0)) return words;
         var result = new List<(string Text, Rect Box)>();
         foreach (var (text, box) in words)
         {
@@ -434,7 +477,40 @@ public static class ScreenReader
                 t = t[..at] + "÷" + t[(at + 1)..];
             }
             if (signs > 0 && !t.Contains('÷') && t.All(ch => !char.IsDigit(ch))) t = "÷"; // read as something else
+            // A "+" or "=" drawn here, read as something else entirely ("_f_" in some math fonts).
+            if (!t.Any(char.IsDigit) && !t.Any(ch => "+=÷-−×*/".Contains(ch)))
+            {
+                var op = layout.Operators.Where(o => probe.Contains(Center(o.Box))).Select(o => o.Op).ToList();
+                if (op.Count == 1) t = op[0].ToString();
+            }
             result.Add((t, box));
+        }
+        // Signs between words that no word covers: put them in.
+        if (result.Count >= 2)
+        {
+            double top = result.Min(x => x.Box.Top), bottom = result.Max(x => x.Box.Bottom);
+            double left = result.Min(x => x.Box.Left), right = result.Max(x => x.Box.Right);
+            foreach (var (op, r) in layout.Operators)
+            {
+                var c = Center(r);
+                if (c.Y < top || c.Y > bottom || c.X < left || c.X > right) continue;
+                if (result.Any(x => { var b = x.Box; b.Inflate(2, 2); return b.Contains(c); })) continue;
+                result.Add((op.ToString(), r));
+            }
+            // A short dash between two numbers, at the height of their middle, read as nothing: a minus.
+            double band = bottom - top;
+            foreach (var r in layout.Rules)
+            {
+                var c = Center(r);
+                if (r.Width > 1.5 * band || r.Width < 0.2 * band || c.Y < top + 0.3 * band || c.Y > bottom - 0.3 * band) continue;
+                if (result.Any(x => { var b = x.Box; b.Inflate(2, 2); return b.Contains(c); })) continue;
+                var leftWord = result.Where(x => x.Box.Right <= c.X).OrderByDescending(x => x.Box.Right).FirstOrDefault();
+                var rightWord = result.Where(x => x.Box.Left >= c.X).OrderBy(x => x.Box.Left).FirstOrDefault();
+                if (leftWord.Text == null || rightWord.Text == null) continue;
+                if (!char.IsDigit(leftWord.Text[^1]) || !char.IsDigit(rightWord.Text[0])) continue;
+                result.Add(("−", r));
+            }
+            result = result.OrderBy(x => x.Box.X).ToList();
         }
         return result;
     }
@@ -525,6 +601,9 @@ public static class ScreenReader
         if (strip.LineHeight < 14) return false;                                          // small text reads fine; tiny bits are fragments
         if (best.Count > 0) return Coverage(best, strip) < 0.6;                         // partly solved
         if (words.Count == 0) return true;                                                // nothing read
+        // Only part of the line was read ("56" of "56 ÷ 8 ="): the rest was probably skipped.
+        double read = words.Sum(x => x.Box.Width);
+        if (read < 0.6 * strip.Line.Width && words.Any(x => x.Text.Any(char.IsDigit))) return true;
         // "Solve:" or "Calculate" with nothing solvable after it: the problem itself was probably skipped.
         if (words.Any(x => Instructions.Contains(x.Text.TrimEnd(':', '.').ToLowerInvariant()))) return true;
         // Something was read: retry only if it contains a math sign (not plain text like "page 12").

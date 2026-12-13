@@ -29,6 +29,8 @@ public static class TextLines
         public List<Rect> AnswerBoxes { get; init; } = new();
         /// <summary>Division signs (÷), which plain text reading often takes for "+".</summary>
         public List<Rect> DivideSigns { get; init; } = new();
+        /// <summary>"+", "=" and "÷" told by their shape, for fonts text reading gets wrong (math fonts on web pages).</summary>
+        public List<(char Op, Rect Box)> Operators { get; init; } = new();
         /// <summary>Short horizontal rules (answer lines under column problems, fraction bars).</summary>
         public List<Rect> Rules { get; init; } = new();
 
@@ -58,6 +60,7 @@ public static class TextLines
         if (answerBoxes.Count > 0) px = Blank(px, w, h, answerBoxes); // so the box isn't read as "0" or "1"
         px = CloseOpenFours(px, w, h, glyphs);
         var divides = FindDivideSigns(px, w, h, glyphs);
+        var operators = FindPlusAndEquals(px, w, h, glyphs);
         blocks = FindBlocks(glyphs, bars);
         var lines = GroupLines(new List<Box>(glyphs));
         // A line of one shape is kept only if it's shaped like a character (a lone "4" in a column sum),
@@ -122,7 +125,8 @@ public static class TextLines
             Source = px,
             AnswerBoxes = answerBoxes.Select(R).ToList(),
             DivideSigns = divides.Select(R).ToList(),
-            Rules = bars.Concat(glyphs.Where(g => g.W >= 6 * g.H && g.W >= 20)).Select(R).ToList(),
+            Operators = operators.Select(o => (o.Op, R(o.Box))).Concat(divides.Select(d => ('÷', R(d)))).ToList(),
+            Rules = bars.Concat(glyphs.Where(g => g.W >= 3 * g.H && g.W >= 6)).Select(R).ToList(),
         };
     }
 
@@ -277,7 +281,7 @@ public static class TextLines
         var found = new List<Box>();
         foreach (var b in glyphs)
         {
-            if (b.W < 18 || b.H < 18 || b.W > 400 || b.H > 300 || b.W > 4 * b.H || b.H > 2.5 * b.W) continue;
+            if (b.W < 18 || b.H < 18 || b.W > 400 || b.H > 300 || b.W > 4 * b.H || b.W < 0.8 * b.H) continue;
             // Inside: plain, one colour.
             int ix0 = b.X0 + Math.Max(4, b.W / 6), ix1 = b.X1 - Math.Max(4, b.W / 6);
             int iy0 = b.Y0 + Math.Max(4, b.H / 6), iy1 = b.Y1 - Math.Max(4, b.H / 6);
@@ -299,13 +303,15 @@ public static class TextLines
                         int x = horizontal ? t : fixedPos + (fixedPos < (b.X0 + b.X1) / 2 ? d : -d);
                         int y = horizontal ? fixedPos + (fixedPos < (b.Y0 + b.Y1) / 2 ? d : -d) : t;
                         if (x < 0 || y < 0 || x >= w || y >= h) continue;
-                        if (Math.Abs(L(x, y) - bg) > 60) { hit++; break; }
+                        if (Math.Abs(L(x, y) - bg) > 25) { hit++; break; }
                     }
                 }
                 return n > 0 && hit >= 0.9 * n;
             }
-            if (Side(true, b.Y0, b.X0 + 2, b.X1 - 2) && Side(true, b.Y1 - 2, b.X0 + 2, b.X1 - 2) &&
-                Side(false, b.X0, b.Y0 + 2, b.Y1 - 2) && Side(false, b.X1 - 2, b.Y0 + 2, b.Y1 - 2))
+            // (Rounded corners, as on web pages, are allowed: the sides are checked from a little way in.)
+            int ex = Math.Max(3, b.W / 10), ey = Math.Max(3, b.H / 10);
+            if (Side(true, b.Y0, b.X0 + ex, b.X1 - ex) && Side(true, b.Y1 - 2, b.X0 + ex, b.X1 - ex) &&
+                Side(false, b.X0, b.Y0 + ey, b.Y1 - ey) && Side(false, b.X1 - 2, b.Y0 + ey, b.Y1 - ey))
                 found.Add(b);
         }
         glyphs.RemoveAll(found.Contains);
@@ -502,6 +508,76 @@ public static class TextLines
         return o ?? px;
     }
 
+    /// <summary>"+" (two strokes crossing in the middle, nothing in the corners) and "=" (two short bars
+    /// one above the other), found from the pixels.</summary>
+    private static List<(char Op, Box Box)> FindPlusAndEquals(byte[] px, int w, int h, List<Box> glyphs)
+    {
+        byte L(int x, int y) { int i = (y * w + x) * 4; return (byte)((px[i + 2] * 299 + px[i + 1] * 587 + px[i] * 114) / 1000); }
+        var found = new List<(char, Box)>();
+        foreach (var g in glyphs)
+        {
+            if (g.W < 6 || g.W > 100 || g.H > 100) continue;
+            int bg = L(Math.Max(0, g.X0 - 1), Math.Max(0, g.Y0 - 1));
+            bool Ink(int x, int y) => x >= 0 && y >= 0 && x < w && y < h && Math.Abs(L(x, y) - bg) > 60;
+            bool Seen(Box r) => found.Any(f => f.Item2.X0 < r.X1 && r.X0 < f.Item2.X1 && f.Item2.Y0 < r.Y1 && r.Y0 < f.Item2.Y1);
+
+            // "=": one bar here (the other is its own shape) or both bars in one shape.
+            Box er = g.W >= 2.5 * g.H
+                ? new Box(g.X0, Math.Max(0, (g.Y0 + g.Y1) / 2 - (int)(0.6 * g.W)), g.X1, Math.Min(h, (g.Y0 + g.Y1) / 2 + (int)(0.6 * g.W) + 1))
+                : g;
+            if (g.W >= 1.2 * g.H && !Seen(er))
+            {
+                int cx = (er.X0 + er.X1) / 2;
+                var runs = new List<(int From, int To)>();
+                int? open = null;
+                for (int y = er.Y0; y <= er.Y1; y++)
+                {
+                    bool ink = y < er.Y1 && (Ink(cx - 1, y) || Ink(cx, y) || Ink(cx + 1, y));
+                    if (ink && open == null) open = y;
+                    if (!ink && open != null) { runs.Add((open.Value, y)); open = null; }
+                }
+                if (runs.Count == 2)
+                {
+                    int Span(int y) { int n = 0; for (int x = er.X0; x < er.X1; x++) if (Ink(x, y)) n++; return n; }
+                    int s1 = Span((runs[0].From + runs[0].To) / 2), s2 = Span((runs[1].From + runs[1].To) / 2);
+                    int t1 = runs[0].To - runs[0].From, t2 = runs[1].To - runs[1].From, gap = runs[1].From - runs[0].To;
+                    int bw = er.X1 - er.X0;
+                    bool clear = true;
+                    for (int y = runs[0].To; y < runs[1].From && clear; y++) for (int x = er.X0; x < er.X1; x++) if (Ink(x, y)) { clear = false; break; }
+                    if (clear && s1 >= 0.6 * bw && s2 >= 0.6 * bw && Math.Abs(s1 - s2) <= 0.25 * bw &&
+                        t1 <= 0.3 * bw && t2 <= 0.3 * bw && gap >= 1 && gap <= 0.7 * bw)
+                    {
+                        found.Add(('=', new Box(er.X0, runs[0].From, er.X1, runs[1].To)));
+                        continue;
+                    }
+                }
+            }
+
+            // "+".
+            if (g.H < 6 || g.W < 0.6 * g.H || g.W > 1.6 * g.H || Seen(g)) continue;
+            int ix0 = g.X1, ix1 = g.X0, iy0 = g.Y1, iy1 = g.Y0, inkN = 0;
+            for (int y = g.Y0; y < Math.Min(h, g.Y1); y++) for (int x = g.X0; x < Math.Min(w, g.X1); x++)
+                if (Ink(x, y)) { inkN++; ix0 = Math.Min(ix0, x); ix1 = Math.Max(ix1, x); iy0 = Math.Min(iy0, y); iy1 = Math.Max(iy1, y); }
+            int iw = ix1 - ix0 + 1, ih = iy1 - iy0 + 1;
+            if (iw < 5 || ih < 5 || iw < 0.7 * ih || iw > 1.4 * ih || inkN > 0.5 * iw * ih) continue;
+            int mx = (ix0 + ix1) / 2, my = (iy0 + iy1) / 2;
+            int down = 0, across = 0;
+            for (int y = iy0; y <= iy1; y++) if (Ink(mx - 1, y) || Ink(mx, y) || Ink(mx + 1, y)) down++;
+            for (int x = ix0; x <= ix1; x++) if (Ink(x, my - 1) || Ink(x, my) || Ink(x, my + 1)) across++;
+            if (down < 0.9 * ih || across < 0.9 * iw) continue;
+            bool CornerEmpty(int x0, int y0)
+            {
+                int qw = Math.Max(1, iw * 3 / 10), qh = Math.Max(1, ih * 3 / 10);
+                for (int y = y0; y < y0 + qh; y++) for (int x = x0; x < x0 + qw; x++) if (Ink(x, y)) return false;
+                return true;
+            }
+            int rx = ix1 + 1 - Math.Max(1, iw * 3 / 10), ry = iy1 + 1 - Math.Max(1, ih * 3 / 10);
+            if (CornerEmpty(ix0, iy0) && CornerEmpty(rx, iy0) && CornerEmpty(ix0, ry) && CornerEmpty(rx, ry))
+                found.Add(('+', new Box(ix0, iy0, ix1 + 1, iy1 + 1)));
+        }
+        return found;
+    }
+
     /// <summary>A copy of the picture with the given areas painted in the colour just inside them.</summary>
     private static byte[] Blank(byte[] px, int w, int h, List<Box> areas)
     {
@@ -539,7 +615,19 @@ public static class TextLines
             if (found.Any(f => f.X0 < r.X1 && r.X0 < f.X1 && f.Y0 < r.Y1 && r.Y0 < f.Y1)) continue;
 
             int bg = L(Math.Max(0, r.X0 - 1), Math.Max(0, r.Y0 - 1));
-            bool Ink(int x, int y) => x >= 0 && y >= 0 && x < w && y < h && Math.Abs(L(x, y) - bg) > 70;
+            // Two tries: small signs blur together where dot and bar are close, so also count only the darkest pixels.
+            Box? hit = null;
+            foreach (int thr in new[] { 70, 130 })
+            {
+                hit = DivideAt(r, thr);
+                if (hit != null) break;
+            }
+            if (hit != null) found.Add(hit.Value);
+            continue;
+
+            Box? DivideAt(Box r, int thr)
+            {
+            bool Ink(int x, int y) => x >= 0 && y >= 0 && x < w && y < h && Math.Abs(L(x, y) - bg) > thr;
             int cx = (r.X0 + r.X1) / 2;
             // Marks down the middle.
             var runs = new List<(int From, int To)>();
@@ -550,10 +638,10 @@ public static class TextLines
                 if (ink && open == null) open = y;
                 if (!ink && open != null) { runs.Add((open.Value, y)); open = null; }
             }
-            if (runs.Count != 3) continue;
+            if (runs.Count != 3) return null;
             int H = r.Y1 - r.Y0;
             var (top, mid, bot) = (runs[0], runs[1], runs[2]);
-            if (top.To - top.From > 0.4 * H || bot.To - bot.From > 0.4 * H || mid.To - mid.From > 0.3 * H) continue;
+            if (top.To - top.From > 0.4 * H || bot.To - bot.From > 0.4 * H || mid.To - mid.From > 0.3 * H) return null;
             // Clear rows between the marks, all the way across (a "6" or "8" joins up at the side).
             bool Clear(int y0, int y1)
             {
@@ -561,18 +649,20 @@ public static class TextLines
                     for (int x = r.X0; x < r.X1; x++) if (Ink(x, y)) return false;
                 return true;
             }
-            if (!Clear(top.To, mid.From) || !Clear(mid.To, bot.From)) continue;
+            if (!Clear(top.To, mid.From) || !Clear(mid.To, bot.From)) return null;
             // The bar: across most of the width, at the middle mark's height.
             int my = (mid.From + mid.To) / 2, across = 0;
             for (int x = r.X0; x < r.X1; x++) if (Ink(x, my)) across++;
-            if (across < 0.6 * (r.X1 - r.X0)) continue;
+            if (across < 0.6 * (r.X1 - r.X0)) return null;
             // The dots: narrower than the bar.
             int DotWidth(int y) { int n = 0; for (int x = r.X0; x < r.X1; x++) if (Ink(x, y)) n++; return n; }
-            if (DotWidth((top.From + top.To) / 2) > 0.7 * across || DotWidth((bot.From + bot.To) / 2) > 0.7 * across) continue;
-            found.Add(new Box(r.X0, top.From, r.X1, bot.To));
+            if (DotWidth((top.From + top.To) / 2) > 0.7 * across || DotWidth((bot.From + bot.To) / 2) > 0.7 * across) return null;
+            return new Box(r.X0, top.From, r.X1, bot.To);
+            }
         }
         return found;
     }
+
     // ---------- blocks: shapes close together in any direction ----------
 
     private static List<Block> FindBlocks(List<Box> glyphs, List<Box> bars)

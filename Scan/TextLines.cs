@@ -56,6 +56,7 @@ public static class TextLines
         RemoveDottedLines(glyphs);
         var answerBoxes = FindAnswerBoxes(px, w, h, glyphs);
         if (answerBoxes.Count > 0) px = Blank(px, w, h, answerBoxes); // so the box isn't read as "0" or "1"
+        px = CloseOpenFours(px, w, h, glyphs);
         var divides = FindDivideSigns(px, w, h, glyphs);
         blocks = FindBlocks(glyphs, bars);
         var lines = GroupLines(new List<Box>(glyphs));
@@ -412,6 +413,93 @@ public static class TextLines
         int nx0 = pieces[1].From;
         int nx1 = pieces[^1].To;
         return (op, new Int32Rect(nx0, row.Y, nx1 - nx0, row.Height));
+    }
+
+    /// <summary>
+    /// Handwriting-style fonts draw "4" open at the top (like "Ч"), which text reading doesn't know.
+    /// Each one found is redrawn as a printed "4": the left upright is replaced by a slanted stroke
+    /// from the top of the right upright down to the crossbar. Returns a changed copy, or the same picture.
+    /// </summary>
+    private static byte[] CloseOpenFours(byte[] px, int w, int h, List<Box> glyphs)
+    {
+        byte L(byte[] p, int x, int y) { int i = (y * w + x) * 4; return (byte)((p[i + 2] * 299 + p[i + 1] * 587 + p[i] * 114) / 1000); }
+        byte[]? o = null;
+        foreach (var g in glyphs)
+        {
+            int W = g.W, H = g.H;
+            if (H < 12 || H > 200 || W < 0.35 * H || W > 1.1 * H) continue;
+            int x0 = g.X0, y0 = g.Y0, x1 = Math.Min(w, g.X1), y1 = Math.Min(h, g.Y1);
+            int bg = L(px, Math.Max(0, x0 - 1), Math.Max(0, y0 - 1));
+            bool Ink(int x, int y) => x >= 0 && y >= 0 && x < w && y < h && Math.Abs(L(px, x, y) - bg) > 70;
+
+            // Ink extent (the box is a little bigger than the ink).
+            int ix0 = x1, ix1 = x0, iy0 = y1, iy1 = y0;
+            for (int y = y0; y < y1; y++) for (int x = x0; x < x1; x++)
+                if (Ink(x, y)) { ix0 = Math.Min(ix0, x); ix1 = Math.Max(ix1, x); iy0 = Math.Min(iy0, y); iy1 = Math.Max(iy1, y); }
+            int iw = ix1 - ix0 + 1, ih = iy1 - iy0 + 1;
+            if (ih < 10 || iw < 0.3 * ih || iw > 1.0 * ih) continue;
+            int Run(int x) { int n = 0; for (int y = iy0; y <= iy1; y++) if (Ink(x, y)) n++; return n; }
+
+            // Right upright: a column in the right part inked nearly top to bottom.
+            int rx = -1;
+            for (int x = ix1; x >= ix0 + iw / 2; x--) if (Run(x) >= 0.85 * ih) { rx = x; break; }
+            if (rx < 0) continue;
+            int rxl = rx; while (rxl - 1 > ix0 && Run(rxl - 1) >= 0.85 * ih) rxl--; // its left edge
+            // Left upright: left columns inked from the top down to about the middle, not below.
+            int leftW = Math.Max(2, (rxl - ix0) / 3);
+            bool upper = false, lower = false;
+            for (int x = ix0; x < ix0 + leftW; x++)
+            {
+                for (int y = iy0; y < iy0 + ih / 4; y++) if (Ink(x, y)) upper = true;
+                for (int y = iy0 + (int)(0.72 * ih); y <= iy1; y++) if (Ink(x, y)) lower = true;
+            }
+            if (!upper || lower) continue;
+            // Crossbar: a row between a third and three quarters down, inked from the left upright to the right one.
+            int barY = -1, bestSpan = 0;
+            for (int y = iy0 + ih / 3; y <= iy0 + 3 * ih / 4; y++)
+            {
+                int n = 0; for (int x = ix0; x < rxl; x++) if (Ink(x, y)) n++;
+                if (n > bestSpan) { bestSpan = n; barY = y; }
+            }
+            if (barY < 0 || bestSpan < 0.75 * (rxl - ix0)) continue;
+            // Open at the top: nothing between the two uprights there.
+            bool open = true;
+            int gapX0 = ix0 + leftW + 1;
+            for (int y = iy0; y < iy0 + ih / 6 && open; y++) for (int x = gapX0; x < rxl - 1; x++) if (Ink(x, y)) { open = false; break; }
+            if (!open || rxl - gapX0 < 3) continue;
+            // Bar thickness = stroke width.
+            int barTop = barY, barBot = barY;
+            int mx = (ix0 + rxl) / 2;
+            while (barTop - 1 > iy0 && Ink(mx, barTop - 1)) barTop--;
+            while (barBot + 1 < iy1 && Ink(mx, barBot + 1)) barBot++;
+            int sw = Math.Max(2, barBot - barTop + 1);
+
+            o ??= (byte[])px.Clone();
+            // Ink colour: the darkest-contrast pixel on the right upright.
+            int ii = ((iy0 + ih / 2) * w + (rxl + rx) / 2) * 4;
+            byte cb = px[ii], cg = px[ii + 1], cr = px[ii + 2];
+            int bi = (Math.Max(0, y0 - 1) * w + Math.Max(0, x0 - 1)) * 4;
+            byte bb = px[bi], bgc = px[bi + 1], br = px[bi + 2];
+            // Rub out the left upright (everything above the bar, left of the right upright)...
+            for (int y = iy0; y < barTop; y++)
+                for (int x = ix0; x < rxl; x++)
+                { int i = (y * w + x) * 4; o[i] = bb; o[i + 1] = bgc; o[i + 2] = br; }
+            // ...and draw the slanted stroke from the top of the right upright to the left end of the bar.
+            double ax = rxl + sw / 2.0, ay = iy0 + sw / 2.0, bx = ix0 + sw / 2.0, by = (barTop + barBot) / 2.0;
+            int steps = (int)Math.Ceiling(Math.Max(Math.Abs(ax - bx), Math.Abs(ay - by))) * 2;
+            for (int s = 0; s <= steps; s++)
+            {
+                double t = (double)s / steps, cx = ax + (bx - ax) * t, cy = ay + (by - ay) * t;
+                for (int dy = -sw / 2; dy <= sw / 2; dy++)
+                    for (int dx = -sw / 2; dx <= sw / 2; dx++)
+                    {
+                        int x = (int)Math.Round(cx) + dx, y = (int)Math.Round(cy) + dy;
+                        if (x < 0 || y < 0 || x >= w || y >= h) continue;
+                        int i = (y * w + x) * 4; o[i] = cb; o[i + 1] = cg; o[i + 2] = cr;
+                    }
+            }
+        }
+        return o ?? px;
     }
 
     /// <summary>A copy of the picture with the given areas painted in the colour just inside them.</summary>

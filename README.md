@@ -2,7 +2,7 @@
 
 <img src="Assets/logo.png" width="72" align="right" alt="Kalkolators icon">
 
-- **Solver**: type a problem with the math keyboard and get the answer, step-by-step explanations and a graph. It handles arithmetic, fractions, exact square roots (`√13·(12+7√13) = 91 + 12√13`), linear and quadratic equations, and more.
+- **Solver**: type a problem with the math keyboard and get the answer, step-by-step explanations and a graph. It handles arithmetic, fractions, exact square roots (`√13·(12+7√13) = 91 + 12√13`), linear and quadratic equations, and more. A **History** list (Ctrl+H) keeps every problem you solved with its answer.
 - **Standard**: a classic calculator that shows functions such as `√`, `x²` and `%` right in the display.
 - **Graphing**: plot several `y = f(x)` functions. Drag to move, scroll to zoom, and hover over a curve to read its values.
 - **Scan**: the right side of the window is see-through. Move it over math anywhere on screen, and problems get a highlight box with the answer drawn next to them in real time. It also solves worksheets: column problems (`+`, `−`, `×` stacked under a line), and rows with empty answer boxes (`18 ÷ 6 = □`), filling the answer into the box. You can also paste an image (Ctrl+V), drop an image file or use **Open image** to scan a picture or screenshot. Answers and steps can be copied with a click or right-click.

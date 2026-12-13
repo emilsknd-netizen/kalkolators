@@ -133,7 +133,7 @@
                 <StackPanel>
                     <TextBlock Text="Screenshots and screen sharing" Style="{StaticResource SectionTitle}"/>
                     <TextBlock Style="{StaticResource SectionNote}"
-                               Text="In Scan mode the window is normally left out of screenshots and screen sharing, so it doesn't read its own answers. Turn this on to keep it visible. The red overlay then hides for a split second each time the screen is read, which can cause a slight flicker."/>
+                               Text="Keeps the window visible in screenshots and screen sharing while in Scan mode. To avoid reading its own answers, the red overlay hides for a split second each time the screen is read, which can cause a slight flicker. Turn this off to leave the window out of screenshots instead (no flicker)."/>
                     <CheckBox x:Name="CaptureSwitch" Style="{StaticResource Switch}"
                               Content="Show Kalkolators in screenshots while scanning"
                               Checked="CaptureSwitch_Changed" Unchecked="CaptureSwitch_Changed"/>

@@ -16,7 +16,7 @@ public sealed class AppSettings
     /// <summary>Colour of the boxes and answers drawn in Scan mode.</summary>
     public string ScanColor { get; set; } = "#FF2D2D";
     /// <summary>Keep the window visible in screenshots and screen sharing while in Scan mode.</summary>
-    public bool ShowInCapture { get; set; }
+    public bool ShowInCapture { get; set; } = true;
 }
 
 /// <summary>
@@ -181,7 +181,7 @@ public static class Theme
         s.Theme = "Dark";
         s.Accent = DefaultAccent;
         s.ScanColor = DefaultScan;
-        s.ShowInCapture = false;
+        s.ShowInCapture = true;
     });
 
     /// <summary>

@@ -71,6 +71,8 @@
                                Margin="10,0,0,1" VerticalAlignment="Center"/>
                 </StackPanel>
                 <StackPanel Orientation="Horizontal" HorizontalAlignment="Right">
+                    <Button x:Name="PinButton" Style="{StaticResource CaptionBtn}" Content="&#xE718;" FontSize="12"
+                            Click="Pin_Click" ToolTip="Keep on top of other windows"/>
                     <Button Style="{StaticResource CaptionBtn}" Content="&#xE921;" Click="Minimize_Click" ToolTip="Minimize"/>
                     <Button x:Name="MaxButton" Style="{StaticResource CaptionBtn}" Content="&#xE922;"
                             Click="Maximize_Click" ToolTip="Maximize"/>

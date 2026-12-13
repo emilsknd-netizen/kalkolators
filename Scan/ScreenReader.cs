@@ -87,6 +87,56 @@ public static class ScreenReader
                 }
         }
 
+        // Column problems first (numbers stacked over an answer line); their lines aren't read again below.
+        var stacked = ColumnMath.Find(perStrip);
+
+        // A column problem whose bottom row is one or two lone characters ("×    4"): plain reading
+        // returns nothing for single characters, so read the row under such a number as one piece.
+        if (layout != null)
+            foreach (var (topText, topBox) in ColumnMath.LooseNumbers(perStrip, stacked))
+            {
+                double th = topBox.Height;
+                var under = layout.Strips.Select((s, i) => (s, i)).Where(x => perStrip[x.i].Count == 0).Where(x =>
+                {
+                    var l = x.s.Line;
+                    double gap = l.Y - topBox.Bottom;
+                    return gap > -0.3 * th && gap < 1.3 * th && Math.Abs(l.Height - th) < 0.6 * th
+                           && l.X + l.Width <= topBox.Right + 0.9 * th && l.X + l.Width > topBox.Left - 4 * th;
+                }).ToList();
+                if (!under.Any(x => Math.Abs(x.s.Line.X + x.s.Line.Width - topBox.Right) <= Math.Max(0.9 * th, 10))) continue;
+                int rx0 = under.Min(x => x.s.Line.X), ry0 = under.Min(x => x.s.Line.Y);
+                int rx1 = under.Max(x => x.s.Line.X + x.s.Line.Width), ry1 = under.Max(x => x.s.Line.Y + x.s.Line.Height);
+                var row = new Int32Rect(rx0, ry0, rx1 - rx0, ry1 - ry0);
+                var box = topBox;
+                box.Union(new Rect(row.X, row.Y, row.Width, row.Height));
+                box.Height += 0.45 * th;
+
+                var crop = await Task.Run(() => TextLines.CropRect(px, w, h, row, (int)th, 30));
+                string read;
+                using (var bmp = SoftwareBitmap.CreateCopyFromBuffer(crop.Pixels.AsBuffer(), BitmapPixelFormat.Bgra8,
+                           crop.Width, crop.Height, BitmapAlphaMode.Premultiplied))
+                {
+                    var res = await engine.RecognizeAsync(bmp);
+                    read = string.Join(" ", res.Lines.SelectMany(l => l.Words).Select(x => x.Text));
+                }
+                var det = ColumnMath.Make(topText, read, box);
+                string? latex = null;
+                if (det == null && math != null)
+                {
+                    int pad = Math.Max(4, (int)(th / 3));
+                    int x0 = Math.Max(0, row.X - pad), y0 = Math.Max(0, row.Y - pad);
+                    int x1 = Math.Min(w, row.X + row.Width + pad), y1 = Math.Min(h, row.Y + row.Height + pad);
+                    latex = await Task.Run(() => math.Read(px, w * 4, x0, y0, x1 - x0, y1 - y0));
+                    if (latex != null) det = ColumnMath.Make(topText, LatexToText.Convert(latex) ?? latex, box);
+                }
+                if (log) notes.Add($"row under {topText}: \"{read}\" / {latex ?? "-"} -> {det?.Key ?? "-"}");
+                if (det != null) stacked.Add(det);
+            }
+
+        var stackedBoxes = stacked.Select(d => d.Box).ToList();
+        bool InStacked(Rect r) => stackedBoxes.Any(b => b.Contains(Center(r)));
+        if (log) foreach (var d in stacked) notes.Add($"column problem: {d.Key} {d.Box}");
+
         var detections = new List<Detection>();
         var uncertain = new HashSet<Detection>(); // found only by re-reading a line: worth a second opinion
         var fromMath = new HashSet<Detection>();  // read by the math reader (pass 3)
@@ -94,7 +144,12 @@ public static class ScreenReader
         for (int i = 0; i < (layout?.Strips.Count ?? 0); i++)
         {
             var strip = layout!.Strips[i];
-            var words = perStrip[i].OrderBy(x => x.Box.X).ToList();
+            var words = perStrip[i].Where(x => !InStacked(x.Box)).OrderBy(x => x.Box.X).ToList();
+            if (words.Count == 0 && perStrip[i].Count > 0)
+            {
+                if (log) notes.Add($"line {i} @{strip.Line.X},{strip.Line.Y}: \"{string.Join(" ", perStrip[i].Select(x => x.Text))}\" -> column problem");
+                continue; // all of it is part of column problems
+            }
             var best = MathScanner.FromLine(words);
             if (log) notes.Add($"line {i} @{strip.Line.X},{strip.Line.Y} h{strip.LineHeight}: \"{string.Join(" ", words.Select(x => x.Text))}\" -> {Describe(best)}");
 
@@ -141,6 +196,8 @@ public static class ScreenReader
             detections.AddRange(best);
         }
 
+        detections.RemoveAll(d => InStacked(d.Box));
+
         // Pass 3: typeset math (roots, fractions, powers) goes through the math reader.
         if (math != null)
         {
@@ -160,6 +217,7 @@ public static class ScreenReader
             foreach (var block in blocks.OrderByDescending(b => b.Structured).ThenBy(b => b.Box.Y))
             {
                 var area = new Rect(block.Box.X, block.Box.Y, block.Box.Width, block.Box.Height);
+                if (InStacked(area) || stackedBoxes.Any(b => Overlap(b, area) > 0.5)) continue; // a column problem
                 var probe = area; probe.Inflate(6, 6);
                 var inside = allWords.Where(x => probe.Contains(Center(x.Box))).ToList();
                 var solvedHere = detections.Where(d => probe.Contains(Center(d.Box)) && !uncertain.Contains(d)).ToList();
@@ -204,6 +262,8 @@ public static class ScreenReader
             }
         }
 
+        detections.AddRange(stacked);
+
         if (cutAtEdges)
         {
             // Text touching the left or right edge of the view is cut off; so is a problem on that line.
@@ -228,6 +288,13 @@ public static class ScreenReader
     }
 
     private static Point Center(Rect r) => new(r.X + r.Width / 2, r.Y + r.Height / 2);
+
+    /// <summary>How much of <paramref name="r"/> lies inside <paramref name="a"/> (0..1).</summary>
+    private static double Overlap(Rect a, Rect r)
+    {
+        var i = Rect.Intersect(a, r);
+        return i.IsEmpty || r.Width * r.Height <= 0 ? 0 : i.Width * i.Height / (r.Width * r.Height);
+    }
 
     /// <summary>
     /// The problem ends close to the left or right edge of the view, and something is drawn right at that

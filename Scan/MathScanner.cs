@@ -6,7 +6,8 @@ using Windows.Media.Ocr;
 namespace Kalkolators.Scan;
 
 /// <summary>A math problem found on screen. <see cref="Box"/> is in captured-image pixels.</summary>
-public sealed record Detection(string Key, System.Windows.Rect Box, Solution Solution, Node Overlay);
+/// <param name="Stacked">Written in a column (numbers stacked over an answer line): the answer goes underneath.</param>
+public sealed record Detection(string Key, System.Windows.Rect Box, Solution Solution, Node Overlay, bool Stacked = false);
 
 /// <summary>Finds solvable math in OCR output and solves it.</summary>
 public static class MathScanner

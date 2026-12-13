@@ -236,7 +236,8 @@ public partial class MainWindow : Window
         else ContentBackdrop.SetResourceReference(Border.BackgroundProperty, "WindowBg");
         Grid.SetRow(ModeHost, scan ? 1 : 2);
         Grid.SetRowSpan(ModeHost, scan ? 2 : 1);
-        Topmost = scan;
+        Topmost = scan || Theme.Settings.Pinned;
+        UpdatePin();
         SetCaptureExclusion(scan);
 
         if (resize)
@@ -247,6 +248,33 @@ public partial class MainWindow : Window
             if (IsLoaded) KeepOnScreen();
         }
         if (mode is Mode.Standard or Mode.Converter) Focus(); // take keyboard focus back from text boxes
+    }
+
+    private void Pin_Click(object sender, RoutedEventArgs e)
+    {
+        if (_mode == Mode.Scan) return; // always on top while scanning
+        Theme.Update(s => s.Pinned = !s.Pinned);
+        Topmost = Theme.Settings.Pinned;
+        UpdatePin();
+    }
+
+    /// <summary>Pin button: filled and in the accent colour while the window stays on top.</summary>
+    private void UpdatePin()
+    {
+        bool scan = _mode == Mode.Scan;
+        bool on = scan || Theme.Settings.Pinned;
+        if (on)
+        {
+            PinButton.SetResourceReference(ForegroundProperty, "AccentBrush");
+            PinButton.SetResourceReference(BackgroundProperty, "CheckedBg");
+        }
+        else
+        {
+            PinButton.ClearValue(ForegroundProperty);
+            PinButton.ClearValue(BackgroundProperty);
+        }
+        PinButton.ToolTip = scan ? "Scan mode always stays on top"
+                          : on ? "On top of other windows — click to unpin" : "Keep on top of other windows";
     }
 
     private void SetCaptureExclusion(bool on)

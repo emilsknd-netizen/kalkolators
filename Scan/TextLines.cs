@@ -46,7 +46,10 @@ public static class TextLines
         var glyphs = FindGlyphs(px, w, h, bars);
         blocks = FindBlocks(glyphs, bars);
         var lines = GroupLines(new List<Box>(glyphs));
-        lines.RemoveAll(l => l.Count < 2 || l.Height < 8 || l.Height > 300);
+        // A line of one shape is kept only if it's shaped like a character (a lone "4" in a column sum),
+        // not a dot, a rule or an icon-sized blob.
+        lines.RemoveAll(l => l.Count < 2 && !(l.Height >= 10 && l.Height <= 160 && (l.X1 - l.X0) >= 0.15 * l.Height && (l.X1 - l.X0) <= 1.2 * l.Height)
+                             || l.Height < 8 || l.Height > 300);
         if (lines.Count == 0) return null;
         lines.Sort((a, b) => a.Y0 != b.Y0 ? a.Y0.CompareTo(b.Y0) : a.X0.CompareTo(b.X0));
         if (lines.Count > MaxStrips) lines.RemoveRange(MaxStrips, lines.Count - MaxStrips);
@@ -128,6 +131,15 @@ public static class TextLines
         bmp.CopyPixels(outPx, bw * 4, 0);
         for (int i = 3; i < outPx.Length; i += 4) outPx[i] = 255;
         return (outPx, bw, bh, src, scale);
+    }
+
+    /// <summary>Cuts out any rectangle, scaled so text <paramref name="textHeight"/> px tall becomes
+    /// <paramref name="targetHeight"/> px, with a margin.</summary>
+    public static (byte[] Pixels, int Width, int Height, Int32Rect Source, double Scale) CropRect(
+        byte[] px, int w, int h, Int32Rect r, int textHeight, int targetHeight)
+    {
+        var strip = new Strip(r, 1, 1, 0, r.Height, r, Math.Max(1, textHeight), 2);
+        return Crop(px, w, h, strip, targetHeight, 0.6);
     }
 
     // ---------- glyphs: connected areas of contrast edges ----------

@@ -221,14 +221,18 @@ public partial class ScanView : UserControl
             Canvas.SetTop(box, r.Y);
             Overlay.Children.Add(box);
 
-            // The answer, in red, to the right of the box (or below it if there's no room).
-            double size = Math.Clamp(r.Height * 0.62, 16, 90);
-            var answer = MathRenderer.Render(d.Overlay, size, Red);
+            // The answer, in red, to the right of the box (or below it if there's no room). A column
+            // problem gets just the number, under its answer line, where it would be written.
+            double lineH = (r.Height - 16) / 2.45;
+            double size = d.Stacked ? Math.Clamp(lineH * 1.05, 14, 80) : Math.Clamp(r.Height * 0.62, 16, 90);
+            var shown = d.Stacked && d.Solution.Answers.Count > 0 ? d.Solution.Answers[0].Math : d.Overlay;
+            var answer = MathRenderer.Render(shown, size, Red);
             answer.IsHitTestVisible = false;
             answer.Measure(new Size(double.PositiveInfinity, double.PositiveInfinity));
             var sz = answer.DesiredSize;
             double ax = r.Right + 12, ay = r.Y + (r.Height - sz.Height) / 2;
-            if (ax + sz.Width > ScanArea.ActualWidth) { ax = r.X; ay = r.Bottom + 4; }
+            if (d.Stacked) { ax = r.Right - 10 - sz.Width; ay = r.Bottom + 2; }
+            else if (ax + sz.Width > ScanArea.ActualWidth) { ax = r.X; ay = r.Bottom + 4; }
             Canvas.SetLeft(answer, ax);
             Canvas.SetTop(answer, ay);
             Overlay.Children.Add(answer);
@@ -269,6 +273,22 @@ public partial class ScanView : UserControl
     private static readonly string[] ImageExtensions = { ".png", ".jpg", ".jpeg", ".bmp", ".gif", ".tif", ".tiff", ".webp", ".heic", ".jfif" };
 
     private void Paste_Click(object sender, RoutedEventArgs e) => PasteFromClipboard();
+
+    private static string? _lastFolder;
+
+    /// <summary>"Open image": pick a picture file to scan.</summary>
+    private void Open_Click(object sender, RoutedEventArgs e)
+    {
+        var dlg = new Microsoft.Win32.OpenFileDialog
+        {
+            Title = "Open an image to scan",
+            Filter = "Images|" + string.Join(";", ImageExtensions.Select(x => "*" + x)) + "|All files|*.*",
+        };
+        if (_lastFolder != null) dlg.InitialDirectory = _lastFolder;
+        if (dlg.ShowDialog(Window.GetWindow(this)) != true) return;
+        _lastFolder = Path.GetDirectoryName(dlg.FileName);
+        OpenImageFile(dlg.FileName);
+    }
 
     /// <summary>Ctrl+V: scans the image on the clipboard (a screenshot, a copied picture or a copied image file).</summary>
     public void PasteFromClipboard()
@@ -451,7 +471,7 @@ public partial class ScanView : UserControl
         {
             "Click a highlighted box to see how that problem is solved.",
             "Pause freezes the picture with its answers, so you can move the window and keep them.",
-            "To scan a picture instead, paste it with Ctrl+V or drop an image file on the left panel.",
+            "To scan a picture instead, click Open image, paste one with Ctrl+V, or drop an image file on the left panel.",
             "Clear, printed math works best. Handwriting, stacked fractions and exponents are often not recognized.",
             "Clicks in the clear area go through to the window behind, so you can scroll it while scanning.",
             "The window stays on top while you're in Scan mode.",

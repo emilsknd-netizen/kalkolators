@@ -12,6 +12,11 @@ A Windows calculator app with five modes in a slide-out side menu:
 
 Built with C# and WPF on .NET 10.
 
+## Download
+
+Get **Kalkolators.exe** from the [latest release](https://github.com/emilsknd-netizen/kalkolators/releases/latest) and run it. Nothing to install; it runs on 64-bit Windows 10 and 11.
+Windows may say "Windows protected your PC" the first time because the app isn't signed: click **More info**, then **Run anyway**.
+
 ## Building
 
 Requirements: Windows 10 or 11 (64-bit) and the [.NET 10 SDK](https://dotnet.microsoft.com/download).

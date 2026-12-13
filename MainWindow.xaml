@@ -116,6 +116,7 @@
                             </RadioButton>
                         </StackPanel>
 
+                        <ScrollViewer VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Disabled" Focusable="False">
                         <StackPanel>
                         <TextBlock Text="Calculator" Foreground="{DynamicResource TextDim}" FontSize="13" FontFamily="Segoe UI"
                                    Margin="18,4,0,6"/>
@@ -155,7 +156,13 @@
                                 <TextBlock Text="Scan" Margin="14,0,0,0" VerticalAlignment="Center"/>
                             </StackPanel>
                         </RadioButton>
+
+                        <!-- Unit converters (items added in code, one per category) -->
+                        <TextBlock Text="Converter" Foreground="{DynamicResource TextDim}" FontSize="13" FontFamily="Segoe UI"
+                                   Margin="18,14,0,6"/>
+                        <StackPanel x:Name="ConverterNav"/>
                         </StackPanel>
+                        </ScrollViewer>
                     </DockPanel>
                 </Border>
             </Grid>

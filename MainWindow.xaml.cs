@@ -14,10 +14,12 @@ namespace Kalkolators;
 /// </summary>
 public partial class MainWindow : Window
 {
-    private enum Mode { Solver, Standard, Graphing, Scan, Settings }
+    private enum Mode { Solver, Standard, Graphing, Scan, Converter, Settings }
 
     private readonly Dictionary<Mode, UserControl> _views = new();
     private Mode _mode = Mode.Solver;
+    private string _converter = "Length"; // converter category shown in Converter mode
+    private readonly List<RadioButton> _navItems = new();
 
     // Each mode remembers its own window size and has its own minimum size.
     private readonly Dictionary<Mode, Size> _sizes = new()
@@ -27,6 +29,7 @@ public partial class MainWindow : Window
         [Mode.Graphing] = new Size(1060, 700),
         [Mode.Scan] = new Size(1300, 860),
         [Mode.Settings] = new Size(820, 720),
+        [Mode.Converter] = new Size(420, 760),
     };
     private static readonly Dictionary<Mode, Size> MinSizes = new()
     {
@@ -35,6 +38,7 @@ public partial class MainWindow : Window
         [Mode.Graphing] = new Size(720, 500),
         [Mode.Scan] = new Size(760, 480),
         [Mode.Settings] = new Size(520, 480),
+        [Mode.Converter] = new Size(340, 640),
     };
 
     /// <summary>True when Windows leaves this window out of screen captures (so Scan sees what's behind it).</summary>
@@ -47,11 +51,21 @@ public partial class MainWindow : Window
         // Optional start mode, e.g. "Kalkolators.exe --mode scan" (handy for shortcuts).
         var args = Environment.GetCommandLineArgs();
         int i = Array.FindIndex(args, a => a.Equals("--mode", StringComparison.OrdinalIgnoreCase));
-        if (i >= 0 && i + 1 < args.Length && Enum.TryParse(args[i + 1], ignoreCase: true, out Mode start))
-            _mode = start;
+        if (i >= 0 && i + 1 < args.Length)
+        {
+            // A mode ("scan") or a converter ("length", "currency", "weight-and-mass").
+            string want = args[i + 1].Replace("-", " ");
+            if (Enum.TryParse(want, ignoreCase: true, out Mode start) && start != Mode.Converter) _mode = start;
+            else if (Converters.All.FirstOrDefault(c => c.Name.Equals(want, StringComparison.OrdinalIgnoreCase)) is { } cat)
+            {
+                _mode = Mode.Converter;
+                _converter = cat.Name;
+            }
+        }
 
-        foreach (var item in new[] { NavSolver, NavStandard, NavGraphing, NavScan, NavSettings })
-            item.IsChecked = (string)item.Tag == _mode.ToString();
+        BuildConverterNav();
+        _navItems.AddRange(new[] { NavSolver, NavStandard, NavGraphing, NavScan, NavSettings });
+        foreach (var item in _navItems) item.IsChecked = (string)item.Tag == NavTag;
         ApplyMode(_mode, resize: true);
         // Capture exclusion needs the window handle, which exists only once the window is shown.
         SourceInitialized += (_, _) => SetCaptureExclusion(_mode == Mode.Scan);
@@ -67,6 +81,7 @@ public partial class MainWindow : Window
                 Mode.Standard => new StandardView(),
                 Mode.Graphing => new GraphingView(),
                 Mode.Settings => new SettingsView(),
+                Mode.Converter => new ConverterView(),
                 _ => new ScanView()
             };
             _views[m] = v;
@@ -140,12 +155,57 @@ public partial class MainWindow : Window
 
     private void CloseNav() => NavOverlay.Visibility = Visibility.Collapsed;
 
+    /// <summary>The nav item tag for the current view: a mode name, or "Converter:Length".</summary>
+    private string NavTag => _mode == Mode.Converter ? "Converter:" + _converter : _mode.ToString();
+
+    /// <summary>One menu item per converter, like Windows Calculator.</summary>
+    private void BuildConverterNav()
+    {
+        var icons = new FontFamily("Segoe Fluent Icons, Segoe MDL2 Assets");
+        foreach (var cat in Converters.All)
+        {
+            var row = new StackPanel { Orientation = Orientation.Horizontal };
+            if (cat.Icon != null)
+            {
+                var path = new System.Windows.Shapes.Path
+                {
+                    Data = Geometry.Parse(cat.Icon), Width = 16, Height = 16, Stretch = Stretch.None, StrokeThickness = 1.3,
+                    StrokeLineJoin = PenLineJoin.Round, StrokeStartLineCap = PenLineCap.Round, StrokeEndLineCap = PenLineCap.Round,
+                    VerticalAlignment = VerticalAlignment.Center
+                };
+                path.SetResourceReference(System.Windows.Shapes.Shape.StrokeProperty, "TextBrush");
+                row.Children.Add(path);
+            }
+            else
+                row.Children.Add(new TextBlock
+                {
+                    Text = cat.Glyph, FontFamily = icons, FontSize = 16, Width = 16, VerticalAlignment = VerticalAlignment.Center
+                });
+            row.Children.Add(new TextBlock { Text = cat.Name, Margin = new Thickness(14, 0, 0, 0), VerticalAlignment = VerticalAlignment.Center });
+            var item = new RadioButton { Style = (Style)FindResource("NavItem"), Tag = "Converter:" + cat.Name, Content = row };
+            item.Click += NavItem_Click;
+            ConverterNav.Children.Add(item);
+            _navItems.Add(item);
+        }
+    }
+
     private void NavItem_Click(object sender, RoutedEventArgs e)
     {
-        if (sender is RadioButton { Tag: string tag } && Enum.TryParse(tag, out Mode m) && m != _mode)
+        if (sender is RadioButton { Tag: string tag })
         {
-            if (WindowState == WindowState.Normal) _sizes[_mode] = new Size(Width, Height);
-            ApplyMode(m, resize: WindowState == WindowState.Normal);
+            Mode m;
+            if (tag.StartsWith("Converter:"))
+            {
+                m = Mode.Converter;
+                _converter = tag["Converter:".Length..];
+            }
+            else if (!Enum.TryParse(tag, out m)) m = _mode;
+
+            if (m != _mode || m == Mode.Converter)
+            {
+                if (WindowState == WindowState.Normal) _sizes[_mode] = new Size(Width, Height);
+                ApplyMode(m, resize: WindowState == WindowState.Normal && m != _mode);
+            }
         }
         CloseNav();
     }
@@ -153,7 +213,8 @@ public partial class MainWindow : Window
     private void ApplyMode(Mode mode, bool resize)
     {
         _mode = mode;
-        ModeTitle.Text = mode.ToString();
+        ModeTitle.Text = mode == Mode.Converter ? _converter : mode.ToString();
+        if (mode == Mode.Converter) ((ConverterView)View(mode)).SetCategory(_converter);
         ModeHost.Content = View(mode);
         MinWidth = MinSizes[mode].Width;
         MinHeight = MinSizes[mode].Height;
@@ -175,7 +236,7 @@ public partial class MainWindow : Window
             Height = Math.Min(_sizes[mode].Height, area.Height);
             if (IsLoaded) KeepOnScreen();
         }
-        if (mode == Mode.Standard) Focus(); // take keyboard focus back from text boxes
+        if (mode is Mode.Standard or Mode.Converter) Focus(); // take keyboard focus back from text boxes
     }
 
     private void SetCaptureExclusion(bool on)
@@ -201,8 +262,9 @@ public partial class MainWindow : Window
 
     private void Window_TextInput(object sender, TextCompositionEventArgs e)
     {
-        if (!NavOpen && _mode == Mode.Standard && View(Mode.Standard) is StandardView s && s.HandleText(e.Text))
-            e.Handled = true;
+        if (NavOpen) return;
+        if (_mode == Mode.Standard && View(Mode.Standard) is StandardView s && s.HandleText(e.Text)) e.Handled = true;
+        else if (_mode == Mode.Converter && View(Mode.Converter) is ConverterView c && c.HandleText(e.Text)) e.Handled = true;
     }
 
     private void Window_PreviewKeyDown(object sender, KeyEventArgs e)
@@ -214,6 +276,8 @@ public partial class MainWindow : Window
         }
         // Solver and Graphing have text boxes, so keys go to them untouched.
         if (_mode == Mode.Standard && View(Mode.Standard) is StandardView s && s.HandleKey(e.Key))
+            e.Handled = true;
+        else if (_mode == Mode.Converter && View(Mode.Converter) is ConverterView c && c.HandleKey(e.Key))
             e.Handled = true;
     }
 

@@ -25,8 +25,45 @@ public static class ScreenReader
     private static readonly Dictionary<ulong, string?> MathCache = new();
     private const int MaxNewMathReads = 2; // per scan; more get picked up on the next scans
 
+    /// <param name="cutAtEdges">A live screen view: text running into its left or right edge continues out
+    /// of view, so a problem there is incomplete and is left out.</param>
     public static async Task<Result> ReadAsync(OcrEngine engine, LatexOcr? math, byte[] px, int w, int h, bool log = false,
-                                             int maxNewMathReads = MaxNewMathReads)
+                                             int maxNewMathReads = MaxNewMathReads, bool cutAtEdges = false)
+    {
+        var first = await ReadOnceAsync(engine, math, px, w, h, log, maxNewMathReads, cutAtEdges);
+        if (first.Detections.Count > 0 || w < 400 || h < 120) return first;
+
+        // Nothing found: large, soft text (a zoomed picture, or one enlarged by display scaling) breaks
+        // into pieces at full size. At half size it is ordinary, sharp text.
+        var (half, hw, hh) = await Task.Run(() => Half(px, w, h));
+        var second = await ReadOnceAsync(engine, math, half, hw, hh, log, maxNewMathReads, cutAtEdges);
+        if (log) first.Log.Add($"half size: {second.Detections.Count} found");
+        first.Log.AddRange(second.Log);
+        if (second.Detections.Count == 0) return first;
+        var scaled = second.Detections.Select(d => d with
+        {
+            Box = new Rect(d.Box.X * 2, d.Box.Y * 2, d.Box.Width * 2, d.Box.Height * 2)
+        }).ToList();
+        return new Result(scaled, first.Layout, first.Log);
+    }
+
+    /// <summary>Halves a BGRA image (2×2 averages).</summary>
+    private static (byte[] Px, int W, int H) Half(byte[] px, int w, int h)
+    {
+        int hw = w / 2, hh = h / 2;
+        var o = new byte[hw * hh * 4];
+        for (int y = 0; y < hh; y++)
+            for (int x = 0; x < hw; x++)
+            {
+                int a = ((2 * y) * w + 2 * x) * 4, b = a + 4, c = a + w * 4, d = c + 4, i = (y * hw + x) * 4;
+                for (int k = 0; k < 3; k++) o[i + k] = (byte)((px[a + k] + px[b + k] + px[c + k] + px[d + k] + 2) / 4);
+                o[i + 3] = 255;
+            }
+        return (o, hw, hh);
+    }
+
+    private static async Task<Result> ReadOnceAsync(OcrEngine engine, LatexOcr? math, byte[] px, int w, int h, bool log,
+                                                    int maxNewMathReads, bool cutAtEdges)
     {
         var notes = new List<string>();
         List<TextLines.Block> blocks = new();
@@ -52,6 +89,7 @@ public static class ScreenReader
 
         var detections = new List<Detection>();
         var uncertain = new HashSet<Detection>(); // found only by re-reading a line: worth a second opinion
+        var fromMath = new HashSet<Detection>();  // read by the math reader (pass 3)
         int retries = 0;
         for (int i = 0; i < (layout?.Strips.Count ?? 0); i++)
         {
@@ -94,7 +132,8 @@ public static class ScreenReader
                     if (!ReferenceEquals(winner.Found, best))
                     {
                         best = winner.Found;
-                        if (winner.Count < 2) foreach (var d in best) uncertain.Add(d); // read only once: unsure
+                        // Read only once, or only on re-reading a line that first read as nothing: unsure.
+                        if (winner.Count < 2 || words.Count == 0) foreach (var d in best) uncertain.Add(d);
                     }
                 }
             }
@@ -123,8 +162,9 @@ public static class ScreenReader
                 var area = new Rect(block.Box.X, block.Box.Y, block.Box.Width, block.Box.Height);
                 var probe = area; probe.Inflate(6, 6);
                 var inside = allWords.Where(x => probe.Contains(Center(x.Box))).ToList();
-                bool found = detections.Any(d => probe.Contains(Center(d.Box)) && !uncertain.Contains(d));
-                if (!IsMathCandidate(block, inside, found))
+                var solvedHere = detections.Where(d => probe.Contains(Center(d.Box)) && !uncertain.Contains(d)).ToList();
+                bool found = solvedHere.Count > 0;
+                if (!IsMathCandidate(block, inside, found, solvedHere.Select(d => d.Box).ToList()))
                 {
                     if (log) notes.Add($"skip block @{block.Box.X},{block.Box.Y} {block.Box.Width}x{block.Box.Height} structured={block.Structured} words=\"{string.Join(" ", inside.Select(x => x.Text))}\" solved={found}");
                     continue;
@@ -160,7 +200,26 @@ public static class ScreenReader
                 if (here.Any(d => d.Box.Width > area.Width * 1.15)) continue;
                 detections.RemoveAll(here.Contains);
                 detections.Add(det);
+                fromMath.Add(det);
             }
+        }
+
+        if (cutAtEdges)
+        {
+            // Text touching the left or right edge of the view is cut off; so is a problem on that line.
+            const int edge = 3;
+            var cutLines = (layout?.Strips ?? new List<TextLines.Strip>())
+                .Where(s => s.Line.X <= edge || s.Line.X + s.Line.Width >= w - edge)
+                .Select(s => new Rect(0, s.Line.Y, w, s.Line.Height)).ToList();
+            // (Only for problems read as text lines: a block the math reader read can reach the edge just
+            // because something else on screen touches it.)
+            int before = detections.Count;
+            bool Touches(Rect r) => r.X <= edge || r.Right >= w - edge;
+            detections.RemoveAll(d => fromMath.Contains(d)
+                ? !Touches(d.Box) && InkAtEdge(px, w, h, d.Box)
+                : cutLines.Any(r => r.Contains(Center(d.Box))) || Touches(d.Box) || InkAtEdge(px, w, h, d.Box));
+            if (log && detections.Count < before)
+                notes.Add($"cut off at the edge: {before - detections.Count} left out");
         }
 
         // The same problem seen twice (e.g. repeated on screen) is kept once per place.
@@ -170,8 +229,35 @@ public static class ScreenReader
 
     private static Point Center(Rect r) => new(r.X + r.Width / 2, r.Y + r.Height / 2);
 
+    /// <summary>
+    /// The problem ends close to the left or right edge of the view, and something is drawn right at that
+    /// edge in its rows: its line probably continues out of view (thin slivers of cut-off characters
+    /// don't count as characters, so the line itself can look complete).
+    /// </summary>
+    private static bool InkAtEdge(byte[] px, int w, int h, Rect box)
+    {
+        double near = 2 * box.Height;
+        int y0 = Math.Max(0, (int)box.Y), y1 = Math.Min(h - 1, (int)box.Bottom);
+        bool Ink(int x0, int x1)
+        {
+            int min = 255, max = 0;
+            for (int y = y0; y <= y1; y++)
+                for (int x = x0; x <= x1; x++)
+                {
+                    int i = (y * w + x) * 4;
+                    int l = (px[i + 2] * 299 + px[i + 1] * 587 + px[i] * 114) / 1000;
+                    if (l < min) min = l; if (l > max) max = l;
+                }
+            return max - min > 60;
+        }
+        if (w - box.Right < near && Ink(w - 3, w - 1)) return true;
+        if (box.X < near && Ink(0, 2)) return true;
+        return false;
+    }
+
     /// <summary>Is this block worth the (slower) math reader?</summary>
-    private static bool IsMathCandidate(TextLines.Block block, List<(string Text, Rect Box)> words, bool alreadySolved)
+    private static bool IsMathCandidate(TextLines.Block block, List<(string Text, Rect Box)> words, bool alreadySolved,
+                                        List<Rect> solved)
     {
         string all = string.Concat(words.Select(x => x.Text));
         int letters = all.Count(char.IsLetter);
@@ -180,9 +266,23 @@ public static class ScreenReader
         if (proseLike) return false;                       // ordinary text (even if underlined)
         if (words.Count(x => x.Text.Count(char.IsLetter) >= 3) >= 6) return false; // a paragraph, not one formula
         if (block.Structured) return true;                 // fraction bars, root lines, powers
-        if (alreadySolved) return false;                   // plain text reading already handled it
-        if (words.Count == 0) return block.Glyphs >= 3;    // unread shapes: maybe symbols only
+        if (alreadySolved && !UnreadEdge(block, solved)) return false; // plain text reading already handled it
+        if (words.Count == 0)                              // unread shapes: maybe symbols only,
+            return block.Glyphs >= 3 && block.Box.Width >= 40; // but not a scrap of a bigger, broken-up picture
         return hasMathSign;                                // something mathy that didn't solve
+    }
+
+    /// <summary>
+    /// Shapes at the start or end of the block that the solved problem doesn't cover, such as a leading
+    /// root sign that plain text reading skipped: that reading is then probably missing part of the problem.
+    /// </summary>
+    private static bool UnreadEdge(TextLines.Block block, List<Rect> solved)
+    {
+        if (solved.Count == 0) return false;
+        double gap = Math.Max(8, 0.4 * Math.Min(block.Box.Height, 80));
+        double left = solved.Min(r => r.X) - block.Box.X;
+        double right = block.Box.X + block.Box.Width - solved.Max(r => r.Right);
+        return left > gap || right > gap;
     }
 
     private static ulong RegionHash(byte[] px, int stride4, int x0, int y0, int w, int h)

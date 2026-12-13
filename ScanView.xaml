@@ -27,6 +27,7 @@
             <Canvas x:Name="Overlay"/>
 
             <!-- Accent frame marking the scan area -->
+            <Grid x:Name="ScanFrame" IsHitTestVisible="False">
             <Border BorderBrush="{DynamicResource AccentFrame}" BorderThickness="2" IsHitTestVisible="False"/>
             <Path Stroke="{DynamicResource AccentBrush}" StrokeThickness="4" IsHitTestVisible="False" Margin="1"
                   HorizontalAlignment="Left" VerticalAlignment="Top" Data="M0,26 V0 H26"/>
@@ -36,9 +37,10 @@
                   HorizontalAlignment="Left" VerticalAlignment="Bottom" Data="M0,0 V26 H26"/>
             <Path Stroke="{DynamicResource AccentBrush}" StrokeThickness="4" IsHitTestVisible="False" Margin="1"
                   HorizontalAlignment="Right" VerticalAlignment="Bottom" Data="M0,26 H26 V0"/>
+            </Grid>
 
             <!-- Status pill -->
-            <Border HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,16"
+            <Border x:Name="StatusPill" HorizontalAlignment="Center" VerticalAlignment="Bottom" Margin="0,0,0,16"
                     Background="{DynamicResource PillBg}" CornerRadius="18" Padding="6">
                 <StackPanel Orientation="Horizontal">
                     <Ellipse x:Name="StatusDot" Width="9" Height="9" Fill="{DynamicResource GoodBrush}" Margin="10,0,8,0"
@@ -54,7 +56,7 @@
                         <TextBlock Text="Back to screen" FontSize="13" Margin="14,0"/>
                     </Button>
                     <Button x:Name="PauseButton" Style="{StaticResource OpBtn}" Height="30" Margin="0"
-                            Click="Pause_Click">
+                            Click="Pause_Click" ToolTip="Freeze the picture so you can move the window">
                         <TextBlock x:Name="PauseText" Text="Pause" FontSize="13" Margin="14,0"/>
                     </Button>
                 </StackPanel>

@@ -44,6 +44,11 @@ public partial class ScanView : UserControl
     private byte[] _imgPixels = Array.Empty<byte>();
     private int _imgW, _imgH;
     private bool _imageReadPending;
+    private bool _frozen; // paused: the last screen capture is shown as a picture, so the window can move
+
+    // The last screen capture that was read (what the current boxes belong to).
+    private byte[]? _lastPixels;
+    private int _lastW, _lastH;
     private const int MaxImageSide = 2600; // bigger pictures are scaled down (faster, and plenty for text)
 
     public ScanView()
@@ -96,12 +101,14 @@ public partial class ScanView : UserControl
             int w = Math.Min((int)(ScanArea.ActualWidth * _dpiX), max);
             int h = Math.Min((int)(ScanArea.ActualHeight * _dpiY), max);
 
-            // If Windows can't leave this window out of screen captures, hide the red
-            // overlay for a moment so it isn't read back in as part of the problem.
+            // If Windows can't leave this window out of screen captures, hide the red overlay (and the
+            // status bar) for a moment so they aren't read back in or frozen into a paused picture.
             bool hide = !MainWindow.CaptureExcluded;
             if (hide)
             {
                 Overlay.Visibility = Visibility.Hidden;
+                StatusPill.Visibility = Visibility.Hidden;
+                ScanFrame.Visibility = Visibility.Hidden;
                 await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Render);
                 await Task.Delay(40);
             }
@@ -113,7 +120,12 @@ public partial class ScanView : UserControl
             }
             finally
             {
-                if (hide) Overlay.Visibility = Visibility.Visible;
+                if (hide)
+                {
+                    Overlay.Visibility = Visibility.Visible;
+                    StatusPill.Visibility = Visibility.Visible;
+                    ScanFrame.Visibility = Visibility.Visible;
+                }
             }
 
             ulong hash = Hash(pixels, w, h);
@@ -121,9 +133,11 @@ public partial class ScanView : UserControl
             _lastHash = hash;
 
             var debugLog = Environment.GetEnvironmentVariable("KALKOLATORS_SCAN_DEBUG");
-            var read = await ScreenReader.ReadAsync(_engine, _math, pixels, w, h, log: !string.IsNullOrEmpty(debugLog));
+            var read = await ScreenReader.ReadAsync(_engine, _math, pixels, w, h, log: !string.IsNullOrEmpty(debugLog),
+                                                   cutAtEdges: true);
             if (_paused || _image != null) return;
             _detections = read.Detections;
+            (_lastPixels, _lastW, _lastH) = (pixels, w, h);
             if (!string.IsNullOrEmpty(debugLog))
             {
                 WriteDebug(debugLog, read);
@@ -176,7 +190,7 @@ public partial class ScanView : UserControl
         Overlay.Children.Clear();
         if (_detections.Count == 0)
         {
-            SetStatus(_image != null ? "No math found in this image" : "Looking for math… move the window over a problem");
+            SetStatus(_frozen ? "Paused — picture frozen" : _image != null ? "No math found in this image" : "Looking for math… move the window over a problem");
             _selectedKey = null;
             if (_shownKey != null) ShowIntro();
             return;
@@ -217,7 +231,8 @@ public partial class ScanView : UserControl
         }
 
         int n = _detections.Count;
-        SetStatus(n == 1 ? "1 problem found" : $"{n} problems found — click a red box to see its steps");
+        if (_frozen) SetStatus(n == 1 ? "Paused — 1 problem, move the window freely" : $"Paused — {n} problems, click a red box to see its steps");
+        else SetStatus(n == 1 ? "1 problem found" : $"{n} problems found — click a red box to see its steps");
 
         if (_shownKey != _selectedKey)
         {
@@ -318,6 +333,7 @@ public partial class ScanView : UserControl
     /// <summary>Shows the image in place of the see-through area and reads it.</summary>
     private void ShowImage(BitmapSource src)
     {
+        if (_frozen) Unfreeze(resume: true);
         // Big photos are scaled down; small ones are read as they are.
         double max = Math.Max(src.PixelWidth, src.PixelHeight);
         if (max > MaxImageSide) src = new TransformedBitmap(src, new ScaleTransform(MaxImageSide / max, MaxImageSide / max));
@@ -361,7 +377,7 @@ public partial class ScanView : UserControl
         if (_busy) { _imageReadPending = true; return; } // a screen scan is still running
         _busy = true;
         var image = _image;
-        SetStatus(_math == null ? "Reading the image… (the math reader is still loading)" : "Reading the image…");
+        if (!_frozen) SetStatus(_math == null ? "Reading the image… (the math reader is still loading)" : "Reading the image…");
         try
         {
             await Dispatcher.InvokeAsync(() => { }, DispatcherPriority.Loaded); // let the image lay out first
@@ -371,7 +387,7 @@ public partial class ScanView : UserControl
             _selectedKey = null;
             _shownKey = null;
             Render();
-            if (_detections.Count == 0) SetStatus("No math found in this image");
+            if (_detections.Count == 0 && !_frozen) SetStatus("No math found in this image");
         }
         catch (Exception ex)
         {
@@ -423,6 +439,7 @@ public partial class ScanView : UserControl
         foreach (var tip in new[]
         {
             "Click a highlighted box to see how that problem is solved.",
+            "Pause freezes the picture with its answers, so you can move the window and keep them.",
             "To scan a picture instead, paste it with Ctrl+V or drop an image file on the left panel.",
             "Clear, printed math works best. Handwriting, stacked fractions and exponents are often not recognized.",
             "Clicks in the clear area go through to the window behind, so you can scroll it while scanning.",
@@ -451,12 +468,66 @@ public partial class ScanView : UserControl
 
     private void Pause_Click(object sender, RoutedEventArgs e)
     {
+        if (_frozen) { Unfreeze(resume: true); return; }
         _paused = !_paused;
         PauseText.Text = _paused ? "Resume" : "Pause";
-        if (_paused) SetStatus("Paused");
+        if (_paused)
+        {
+            if (!Freeze()) SetStatus("Paused");
+        }
         else
         {
             _lastHash = 0; // force a fresh scan
+            SetStatus("Looking for math…");
+        }
+    }
+
+    /// <summary>
+    /// Pause: shows the last capture in the clear area, exactly where it was, with its boxes and answers,
+    /// so the window can be moved anywhere without losing them.
+    /// </summary>
+    private bool Freeze()
+    {
+        if (_lastPixels == null || _lastW == 0 || _lastH == 0) return false;
+        var shown = BitmapSource.Create(_lastW, _lastH, 96, 96, PixelFormats.Bgra32, null, _lastPixels, _lastW * 4);
+        shown.Freeze();
+        _frozen = true;
+        (_image, _imgPixels, _imgW, _imgH) = (shown, _lastPixels, _lastW, _lastH);
+        PastedImage.Margin = new Thickness(0);
+        PastedImage.Stretch = Stretch.Fill;
+        PastedImage.HorizontalAlignment = HorizontalAlignment.Left;
+        PastedImage.VerticalAlignment = VerticalAlignment.Top;
+        PastedImage.Width = _lastW / _dpiX;
+        PastedImage.Height = _lastH / _dpiY;
+        PastedImage.Source = shown;
+        ImageLayer.Visibility = Visibility.Visible;
+        PauseButton.ToolTip = "Go back to scanning what's behind the window";
+        Dispatcher.BeginInvoke(Render, DispatcherPriority.Loaded);
+        SetStatus("Paused — picture frozen");
+        return true;
+    }
+
+    /// <summary>Ends a frozen pause; with resume, live scanning starts again.</summary>
+    private void Unfreeze(bool resume)
+    {
+        _frozen = false;
+        _image = null;
+        PastedImage.Source = null;
+        PastedImage.ClearValue(MarginProperty);
+        PastedImage.ClearValue(Image.StretchProperty);
+        PastedImage.ClearValue(HorizontalAlignmentProperty);
+        PastedImage.ClearValue(VerticalAlignmentProperty);
+        PastedImage.ClearValue(WidthProperty);
+        PastedImage.ClearValue(HeightProperty);
+        ImageLayer.Visibility = Visibility.Collapsed;
+        PauseButton.ToolTip = "Freeze the picture so you can move the window";
+        _detections = new();
+        Overlay.Children.Clear();
+        _lastHash = 0;
+        if (resume)
+        {
+            _paused = false;
+            PauseText.Text = "Pause";
             SetStatus("Looking for math…");
         }
     }

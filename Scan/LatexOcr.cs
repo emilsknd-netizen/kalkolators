@@ -169,9 +169,26 @@ public sealed class LatexOcr : IDisposable
         bool lightBackground = d.Average() > 128;
         if (!lightBackground) for (int i = 0; i < d.Length; i++) d[i] = 255 - d[i];
 
+        // A dark frame around the crop (a light picture shown on a dark screen) isn't part of the formula:
+        // trim edge rows and columns that are mostly dark.
+        int fx0 = 0, fy0 = 0, fx1 = img.W - 1, fy1 = img.H - 1;
+        bool DarkRow(int y) { int n = 0; for (int x = fx0; x <= fx1; x++) if (d[y * img.W + x] < 128) n++; return n > (fx1 - fx0 + 1) / 2; }
+        bool DarkCol(int x) { int n = 0; for (int y = fy0; y <= fy1; y++) if (d[y * img.W + x] < 128) n++; return n > (fy1 - fy0 + 1) / 2; }
+        for (bool more = true; more && fx1 - fx0 > 8 && fy1 - fy0 > 8;)
+        {
+            more = false;
+            if (DarkRow(fy0)) { fy0++; more = true; }
+            if (DarkRow(fy1)) { fy1--; more = true; }
+            if (DarkCol(fx0)) { fx0++; more = true; }
+            if (DarkCol(fx1)) { fx1--; more = true; }
+        }
+        // ...and the thin anti-aliased edge just inside it.
+        if (fx0 > 0) fx0 = Math.Min(fx0 + 2, fx1); if (fy0 > 0) fy0 = Math.Min(fy0 + 2, fy1);
+        if (fx1 < img.W - 1) fx1 = Math.Max(fx1 - 2, fx0); if (fy1 < img.H - 1) fy1 = Math.Max(fy1 - 2, fy0);
+
         int x0 = img.W, y0 = img.H, x1 = -1, y1 = -1;
-        for (int y = 0; y < img.H; y++)
-            for (int x = 0; x < img.W; x++)
+        for (int y = fy0; y <= fy1; y++)
+            for (int x = fx0; x <= fx1; x++)
                 if (d[y * img.W + x] < 128)
                 {
                     if (x < x0) x0 = x; if (x > x1) x1 = x;

@@ -5,7 +5,8 @@
 - **Solver**: type a problem with the math keyboard and get the answer, step-by-step explanations and a graph. It handles arithmetic, fractions, exact square roots (`√13·(12+7√13) = 91 + 12√13`), linear and quadratic equations, and more.
 - **Standard**: a classic calculator that shows functions such as `√`, `x²` and `%` right in the display.
 - **Graphing**: plot several `y = f(x)` functions. Drag to move, scroll to zoom, and hover over a curve to read its values.
-- **Scan**: the right side of the window is see-through. Move it over math anywhere on screen, and problems get a highlight box with the answer drawn next to them in real time. You can also paste an image (Ctrl+V) or drop an image file to scan a picture or screenshot.
+- **Scan**: the right side of the window is see-through. Move it over math anywhere on screen, and problems get a highlight box with the answer drawn next to them in real time. It also solves worksheets: column problems (`+`, `−`, `×` stacked under a line), and rows with empty answer boxes (`18 ÷ 6 = □`), filling the answer into the box. You can also paste an image (Ctrl+V), drop an image file or use **Open image** to scan a picture or screenshot. Answers and steps can be copied with a click or right-click.
+- **Pin** button in the title bar keeps the window on top of other windows.
 - **Converters**: the same set as Windows Calculator: currency (daily European Central Bank rates), volume, length, weight and mass, temperature, energy, area, speed, time, power, data, pressure and angle.
 
 Built with C# and WPF on .NET 10.

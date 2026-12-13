@@ -35,18 +35,6 @@ Useful options:
 - `Kalkolators.exe --mode scan` starts in a given mode (`solver`, `standard`, `graphing`, `scan`, `settings`).
 - Settings are saved in `%AppData%\Kalkolators\settings.json`.
 
-## Project layout
-
-| Path | What it is |
-|---|---|
-| `MainWindow.*` | Window, custom title bar, side menu, mode switching |
-| `SolverView.*`, `SolutionCards.cs`, `MathRenderer.cs` | Solver mode and the math drawing |
-| `StandardView.*` | Standard calculator |
-| `GraphingView.*`, `PlotControl.*` | Graphing |
-| `ScanView.*`, `Scan/` | Scan mode: screen capture, text recognition, math reading |
-| `Engine/` | Parser, exact arithmetic and the step-by-step solver |
-| `SettingsView.*`, `Theme.cs` | Settings page and the theme colours |
-
 ## Credits
 
 The math reader in Scan mode uses the LaTeX-OCR models from [RapidLaTeXOCR](https://github.com/RapidAI/RapidLaTeXOCR) (MIT licence), based on [pix2tex](https://github.com/lukas-blecher/LaTeX-OCR). They run locally through [ONNX Runtime](https://onnxruntime.ai/).
